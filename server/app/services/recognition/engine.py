@@ -51,6 +51,7 @@ def _load_vocab() -> Dict[int, str]:
     return {0: "안녕하세요", 1: "좋아요", 2: "브이"}
 
 SIGN_VOCAB: Dict[int, str] = _load_vocab()
+VOCAB_INDEX: Dict[str, int] = {v: k for k, v in SIGN_VOCAB.items()}
 NUM_CLASSES = len(SIGN_VOCAB)
 
 
@@ -287,6 +288,7 @@ class HybridRecognitionEngine:
         try:
             logits = self._onnx_session.run(None, {"input": inp})[0][0]
             probs = self._softmax(logits)
+            self.last_probs = probs   # 연습 단어끼리 비교할 때 쓴다 (session.py)
             order = np.argsort(-probs)[:10]
             idx = int(order[0])
             cands = [SIGN_VOCAB.get(int(i), "?") for i in order]

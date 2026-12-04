@@ -23,10 +23,10 @@ LATENCY_WARN_MS the server emits a "system/warning" to the client.
 from __future__ import annotations
 
 import asyncio
-import re
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from typing import Optional
@@ -315,12 +315,19 @@ class SessionHandler:
                     for out in await self._tutor.on_sentence(gloss, nms=nms):
                         await self._send(out)
 
-        # 연습 중인 목표 단어가 상위 후보 안에 있으면 그 단어로 본다 (웹캠 입력은 학습 데이터와 달라 1등이 자주 빗나감)
+        # 연습 중인 목표 단어 판정. 웹캠 입력은 학습 데이터와 달라 1등이 자주 빗나가므로 후보 안에서 찾되,
+        # 2947 단어 중 상위 10개만 보면 손을 아무렇게나 움직여도 가끔 통과한다 (실측: 하지 않은 '죄송'이 4등 0.04 로 통과).
+        # 그래서 (1) 목표가 상위 TARGET_TOPK 안이고 (2) 확률이 TARGET_MIN_PROB 이상이며
+        # (3) 이번 수업 단어들끼리 비교해도 목표가 가장 높을 때만 맞힌 것으로 본다.
         if result and self._tutor and not result.is_partial:
             exp = self._tutor.expected_gloss()
-            if exp and exp != result.text and exp in result.candidates[:settings.TARGET_TOPK]:
-                logger.info("target '%s' in top-%d (1st '%s') -> accepted", exp, settings.TARGET_TOPK, result.text)
-                result.text = exp
+            if exp and exp != result.text:
+                ok, why = self._target_accept(exp, result)
+                logger.info("target '%s' (1st '%s'): %s", exp, result.text, why)
+                if ok:
+                    result.text = exp
+            if exp and settings.SAVE_PRACTICE_WINDOWS:
+                self._save_practice_window(exp, result.text)
 
         if result and not self._recording:
             await self._send(result)
@@ -433,6 +440,35 @@ class SessionHandler:
                     await db.commit()
         except Exception as e:
             logger.warning("DB session close failed: %s", e)
+
+    def _target_accept(self, exp: str, result) -> tuple:
+        from app.services.recognition.engine import VOCAB_INDEX
+        probs = getattr(self._engine, "last_probs", None)
+        if probs is None or exp not in VOCAB_INDEX:
+            return exp in result.candidates[:settings.TARGET_TOPK], "확률 없음, 상위 후보로 판정"
+        if exp not in result.candidates[:settings.TARGET_TOPK]:
+            return False, "상위 후보에 없음"
+        p_exp = float(probs[VOCAB_INDEX[exp]])
+        if p_exp < settings.TARGET_MIN_PROB:
+            return False, f"확률 {p_exp:.3f} < {settings.TARGET_MIN_PROB}"
+        words = [w for w in (self._tutor.lesson_words() or []) if w in VOCAB_INDEX]
+        best = max(words, key=lambda w: probs[VOCAB_INDEX[w]]) if words else exp
+        if best != exp:
+            return False, f"수업 단어 중 '{best}' 가 더 높음"
+        return True, f"확률 {p_exp:.3f}, 수업 단어 중 1등 -> 통과"
+
+    def _save_practice_window(self, expected: str, got: str) -> None:
+        """(조정용) 연습 때 분류한 구간을 목표 단어와 함께 저장 — 인식 개선을 실제 웹캠 자료로 재 보려고"""
+        window = getattr(self._engine, "_last_window", None)
+        if window is None:
+            return
+        try:
+            d = os.path.join("ml", "practice_windows")
+            os.makedirs(d, exist_ok=True)
+            safe = re.sub(r'[<>:"/\|?*]', "", expected)
+            np.save(os.path.join(d, f"{int(time.time() * 1000)}_{safe}.npy"), window.astype(np.float32))
+        except OSError as e:
+            logger.warning("practice window save failed: %s", e)
 
     async def _capture_sample(self, label: str) -> None:
         window = self._engine._fusion.get_window_array()

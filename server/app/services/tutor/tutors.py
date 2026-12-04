@@ -97,6 +97,10 @@ class BaseTutor:
         """True 면 단어 인식 결과는 튜터에 넘기지 않는다 (문장 모델이 목표를 다 알 때)"""
         return False
 
+    def lesson_words(self) -> Optional[List[str]]:
+        """이번 수업에서 연습하는 단어들 (단어 연습). 인식 결과를 이 안에서 비교해 엉뚱한 통과를 막는다"""
+        return None
+
     def expected_gloss(self) -> Optional[str]:
         """지금 사용자가 해야 할 단어 (단어 연습·상황 문장). 인식 후보 안에 있으면 맞힌 것으로 본다."""
         return None
@@ -145,6 +149,9 @@ class WordTutor(BaseTutor):
             target=LessonTarget(gloss=[w], text=w, description=cur.KSL_DESCRIPTIONS.get(w),
                                 clips=_clips([w]), **_face([w], w)),
         )
+
+    def lesson_words(self) -> Optional[List[str]]:
+        return list(self.words)
 
     def expected_gloss(self) -> Optional[str]:
         return self.target
