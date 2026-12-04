@@ -23,7 +23,7 @@ import numpy as np
 
 from app.core.config import local_or
 
-from app.services.avatar import arm_ik, contact, expression, hand_limits, handshape
+from app.services.avatar import arm_ik, body_collision, contact, expression, hand_limits, handshape
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.join(_ROOT, "client", "unreal", "HandTalkTutor", "Scr
 import sign_retarget as sr  # noqa: E402  (언리얼 없이도 도는 순수 파이썬 리타깃)
 
 REF_POSE = os.environ.get("HANDTALK_REF_POSE", os.path.join(_ROOT, "client", "assets", "avatar", "ref_pose.json"))
+BODY_GRID = os.environ.get("HANDTALK_BODY_GRID", os.path.join(os.path.dirname(REF_POSE), "body_grid.json"))
 MODEL_DIR = os.environ.get("HANDTALK_SIGN_MODEL") or local_or("sign_motion", r"C:\handtalk\models\sign_motion")
 FPS = 30.0
 DEMO_SPEED = float(os.environ.get("HANDTALK_DEMO_SPEED", "0.75"))
@@ -126,6 +127,7 @@ class MotionSynth:
         self.bones = [m[0] for m in self.retargeter.map]
         rt = self.retargeter
         self.arm_ik = arm_ik.ArmIK(ref["pos"], rt.right, rt.fwd, rt.up)
+        self.body = body_collision.load(BODY_GRID)   # 아바타 몸 겉면 (없으면 몸 통과 막기 생략)
         self.shaper = handshape.HandShaper()
         self.model = ModelGenerator()
         logger.info("수어 동작 생성 모델: %d 단어", len(self.model.vocab))
@@ -163,6 +165,7 @@ class MotionSynth:
     def to_message(self, kp: np.ndarray, loop: bool = False, loop_gap: float = 0.0) -> dict:
         kp = arm_ik.apply(kp, JOINTS, self.arm_ik)   # 얼굴 근처 수어는 아바타 얼굴 기준으로 팔을 다시 풂
         kp = hand_limits.apply(kp, JOINTS)   # 사람 손이 못 하는 꺾임 제거
+        kp = body_collision.apply(kp, JOINTS, self.arm_ik, self.body)   # 손·아래팔이 몸 속으로 들어가지 않게
         frames: List[List[float]] = []
         prev: Dict[str, sr.Quat] = {}
         for row in kp:

@@ -27,6 +27,7 @@ class ArmIK:
     def __init__(self, ref_pos: Dict[str, Sequence[float]], right, fwd, up):
         P = {k: np.asarray(v, dtype=np.float64) for k, v in ref_pos.items()}
         self.B = np.stack([np.asarray(right), np.asarray(fwd), np.asarray(up)], axis=1)   # 수어자 → 컴포넌트
+        self.hand_len = {s: float(np.linalg.norm(P[f"middle_01_{s}"] - P[f"hand_{s}"])) for s in ("r", "l")}
         self.side = {}
         for s in ("r", "l"):
             sh, el, wr = P[f"upperarm_{s}"], P[f"lowerarm_{s}"], P[f"hand_{s}"]
@@ -42,6 +43,22 @@ class ArmIK:
 
     def to_signer(self, v):
         return self.B.T @ v
+
+    def two_bone(self, s: str, T: np.ndarray, e0: np.ndarray):
+        """어깨 고정 두 관절 IK: 손목 목표 T 로 팔꿈치·손목 위치 (팔꿈치는 e0 쪽 굽힘 방향 유지)."""
+        sh, L1, L2 = self.side[s]
+        v = T - sh
+        dist = float(np.clip(np.linalg.norm(v), abs(L1 - L2) + 1e-3, L1 + L2 - 1e-3))
+        n = _unit(v)
+        T = sh + n * dist
+        cos_a = (L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist)
+        ang = np.arccos(np.clip(cos_a, -1, 1))
+        pole = e0 - sh
+        pole = _unit(pole - n * np.dot(pole, n))
+        if np.linalg.norm(pole) < 1e-6:
+            pole = _unit(np.cross(n, self.B[:, 1]))
+        E = sh + (n * np.cos(ang) + pole * np.sin(ang)) * L1
+        return E, T
 
     def solve(self, kp: np.ndarray, J: Dict[str, int]) -> None:
         """kp: (관절, 3) 수어자 좌표 한 프레임. 제자리에서 팔·손 키포인트를 고친다."""
@@ -59,18 +76,7 @@ class ArmIK:
             w0 = e0 + _unit(self.to_comp(wr_s - el_s)) * L2
             wf = self.nose + self.to_comp(wr_s - nose_s) * self.k
             T = w0 * (1 - a) + wf * a
-            # 두 관절 IK (팔꿈치는 원래 굽힘 방향 쪽으로)
-            v = T - sh
-            dist = float(np.clip(np.linalg.norm(v), abs(L1 - L2) + 1e-3, L1 + L2 - 1e-3))
-            n = _unit(v)
-            T = sh + n * dist
-            cos_a = (L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist)
-            ang = np.arccos(np.clip(cos_a, -1, 1))
-            pole = e0 - sh
-            pole = _unit(pole - n * np.dot(pole, n))
-            if np.linalg.norm(pole) < 1e-6:
-                pole = _unit(np.cross(n, self.B[:, 1]))
-            E = sh + (n * np.cos(ang) + pole * np.sin(ang)) * L1
+            E, T = self.two_bone(s, T, e0)
             # 수어자 좌표로 되돌려 방향만 넘긴다
             new_el = sh_s + self.to_signer(_unit(E - sh)) * np.linalg.norm(el_s - sh_s)
             new_wr = new_el + self.to_signer(_unit(T - E)) * np.linalg.norm(wr_s - el_s)
