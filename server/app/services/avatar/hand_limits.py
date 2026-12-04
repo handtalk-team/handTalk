@@ -43,6 +43,48 @@ def _limit_dir(u: np.ndarray, v: np.ndarray, palm: np.ndarray, side: np.ndarray,
     return _unit(np.cos(lr) * (np.cos(fr) * u + np.sin(fr) * p) + np.sin(lr) * s)
 
 
+_LIM = [(-20.0, 90.0), (-5.0, 110.0), (-5.0, 90.0)]
+_SHARE = (0.36, 0.40, 0.24)   # 사람 손가락이 굽을 때 마디별 비율 (주먹: MCP ~85°, PIP ~95°, DIP ~60°)
+
+
+def _split(total: float):
+    want = [float(np.clip(total * r, lo, hi)) for r, (lo, hi) in zip(_SHARE, _LIM)]
+    rest = total - sum(want)
+    for j in (1, 0, 2):   # 남는 굽힘은 여유 있는 마디에
+        lo, hi = _LIM[j]
+        add = float(np.clip(want[j] + rest, lo, hi)) - want[j]
+        want[j] += add
+        rest -= add
+    return want
+
+
+def _chord(want, lens) -> float:
+    ang, x, y = 0.0, 0.0, 0.0
+    for f, L in zip(want, lens):
+        ang += np.radians(f)
+        x += np.cos(ang) * L
+        y += np.sin(ang) * L
+    return float(np.hypot(x, y) / (sum(lens) + 1e-9))
+
+
+_TOTALS = np.linspace(0.0, 260.0, 131)
+_TABLE = np.array([_split(t) for t in _TOTALS])            # (131, 3) 마디별 굽힘
+_CUM = np.radians(np.cumsum(_TABLE, axis=1))              # 누적 각도
+
+
+def _split_for_chord(chord: float, lens):
+    """끝-MCP 거리 비율이 chord 가 되는 사람다운 마디 굽힘 (굽힘이 클수록 비율이 작아짐, 표에서 보간)"""
+    L = np.asarray(lens, dtype=np.float64)
+    ch = np.hypot(np.cos(_CUM) @ L, np.sin(_CUM) @ L) / (L.sum() + 1e-9)   # (131,) 단조 감소
+    if chord >= ch[0]:
+        return list(_TABLE[0])
+    if chord <= ch[-1]:
+        return list(_TABLE[-1])
+    k = int(np.searchsorted(-ch, -chord))
+    a = (ch[k - 1] - chord) / (ch[k - 1] - ch[k] + 1e-12)
+    return list(_TABLE[k - 1] * (1 - a) + _TABLE[k] * a)
+
+
 def limit_hand(kp: np.ndarray, J: Dict[str, int], h: str, elbow: str, wrist_joint: str) -> None:
     """kp: (관절, 3) 한 프레임. 제자리에서 고친다. h = 'rh' | 'lh'"""
     idx = lambda i: J[f"{h}_{i}"]
@@ -66,23 +108,44 @@ def limit_hand(kp: np.ndarray, J: Dict[str, int], h: str, elbow: str, wrist_join
         side = _unit(i5 - i17)
 
     for chain in FINGERS:
-        prev = _unit(kp[idx(chain[0])] - w)
+        # 손가락 전체가 굽은 정도(세 마디 굽힘의 합)는 지키고, 마디마다 사람 손이 하는 비율로 다시 나눈다.
+        # 마디마다 따로 자르면, 데이터처럼 둘째 마디에 굽힘이 몰린 손가락(160°)이 110°로 잘려 주먹이 펴진다.
+        base = _unit(kp[idx(chain[0])] - w)
+        prev = base
+        flex, lat, lens = [], [], []
         for k in range(1, 4):
             a, b = idx(chain[k - 1]), idx(chain[k])
             seg = kp[b] - kp[a]
             L = np.linalg.norm(seg)
-            if L < 1e-6:
-                continue
-            if k == 1:   # MCP
-                d = _limit_dir(prev, _unit(seg), palm, side, flex_max=90, ext_max=20, lat_max=20)
-            else:        # PIP, DIP: 경첩
-                d = _limit_dir(prev, _unit(seg), palm, side, flex_max=110, ext_max=5, lat_max=0)
-            new_b = kp[a] + d * L
-            delta = new_b - kp[b]
-            for j in chain[k:]:   # 끝쪽 마디는 같이 옮긴다
-                kp[idx(j)] += delta
+            lens.append(L)
+            v = _unit(seg) if L > 1e-6 else prev
+            pp = _unit(palm - prev * np.dot(palm, prev))
+            ss = _unit(np.cross(prev, pp))
+            fa, fb, fc = np.dot(v, prev), np.dot(v, pp), np.dot(v, ss)
+            flex.append(np.degrees(np.arctan2(fb, fa)))
+            lat.append(np.degrees(np.arctan2(fc, np.hypot(fa, fb))))
+            prev = v
+        # 굽은 정도의 기준: 손가락 끝이 MCP 에 얼마나 가까운가 (끝-MCP 거리 / 마디 길이 합)
+        chord = np.linalg.norm(kp[idx(chain[3])] - kp[idx(chain[0])]) / (sum(lens) + 1e-9)
+        want = _split_for_chord(chord, lens)
+        # 첫 마디에서 정한 굽힘 축(손가락 옆 방향)을 끝까지 같이 쓴다 (90° 넘게 굽어도 같은 쪽으로 감기게)
+        pp = _unit(palm - base * np.dot(palm, base))
+        ax = _unit(np.cross(base, pp))
+        lt = np.radians(np.clip(lat[0], -20, 20))
+        prev = _unit(np.cos(lt) * base + np.sin(lt) * ax)        # MCP 옆 벌림은 첫 마디 방향에만
+        pos = kp[idx(chain[0])].copy()
+        for k in range(1, 4):
+            perp = _unit(np.cross(ax, prev))
+            fr = np.radians(want[k - 1])
+            d = _unit(np.cos(fr) * prev + np.sin(fr) * perp)
+            pos = pos + d * lens[k - 1]
+            kp[idx(chain[k])] = pos
             prev = d
 
+    # 엄지와 검지 끝을 맞댄 손 모양(동그라미 등)은 엄지를 건드리지 않는다 (제한하면 동그라미가 벌어짐)
+    hs = np.linalg.norm(kp[idx(9)] - w)
+    if np.linalg.norm(kp[idx(4)] - kp[idx(8)]) < 0.3 * hs:
+        return
     prev = _unit(kp[idx(THUMB[0])] - w)
     for k in range(1, 4):
         a, b = idx(THUMB[k - 1]), idx(THUMB[k])
@@ -90,7 +153,7 @@ def limit_hand(kp: np.ndarray, J: Dict[str, int], h: str, elbow: str, wrist_join
         L = np.linalg.norm(seg)
         if L < 1e-6:
             continue
-        d = _limit_dir(prev, _unit(seg), palm, side, flex_max=80, ext_max=15, lat_max=35)
+        d = _limit_dir(prev, _unit(seg), palm, side, flex_max=80, ext_max=15, lat_max=60)
         delta = kp[a] + d * L - kp[b]
         for j in THUMB[k:]:
             kp[idx(j)] += delta

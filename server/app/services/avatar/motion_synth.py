@@ -23,7 +23,7 @@ import numpy as np
 
 from app.core.config import local_or
 
-from app.services.avatar import arm_ik, expression, hand_limits, handshape
+from app.services.avatar import arm_ik, contact, expression, hand_limits, handshape
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +145,7 @@ class MotionSynth:
             return None
         known = [g for g in gloss if self.model.knows(g)]
         kp = self.shaper.apply(kp, JOINTS, known, self.model.last_spans)   # 손가락을 단어별 사전 손 모양으로
+        kp = contact.apply(kp, JOINTS, known, self.model.last_spans)        # 닿는 자리·톡톡 반복
         n_word, lead = len(kp), 0
         if self.rest_kp is not None:
             r = self.rest_kp
