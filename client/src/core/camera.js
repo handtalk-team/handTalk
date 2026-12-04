@@ -77,7 +77,10 @@ export class CameraCapture {
     let right = null;
     let left = null;
     (results.multiHandLandmarks || []).forEach((lms, i) => {
-      const label = results.multiHandedness?.[i]?.label ?? 'Right';
+      // MediaPipe Hands 는 거울(셀피) 화면을 가정하고 손 이름을 붙인다. 우리는 반전하지 않은 웹캠 영상을 넣으므로
+      // 이름이 반대로 나온다 (실측: 오른손만 들면 'Left'). 학습 데이터(AI Hub)의 오른손 = 실제 오른손이라 뒤집는다.
+      const mpLabel = results.multiHandedness?.[i]?.label ?? 'Left';
+      const label = mpLabel === 'Right' ? 'Left' : 'Right';
       if (this.drawLandmarks) {
         const color = label === 'Right' ? '#6fcbbf' : '#f6a26b';
         drawConnectors(ctx, lms, HAND_CONNECTIONS, { color, lineWidth: 3 });

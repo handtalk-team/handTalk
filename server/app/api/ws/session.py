@@ -23,6 +23,7 @@ LATENCY_WARN_MS the server emits a "system/warning" to the client.
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import logging
 import os
@@ -438,6 +439,8 @@ class SessionHandler:
         if window is None or len(window) < 10:
             await self._send(SystemMessage(level="warning", message="윈도우 데이터 부족 — 동작 후 저장하세요."))
             return
+        # 레이블을 폴더 이름으로 쓰므로 설명까지 붙여 넣은 경우 앞부분만 쓰고, 파일 이름에 못 쓰는 글자는 뺀다
+        label = re.sub(r'[<>:"/\|?*]', "", re.split(r"[:：—]", label)[0]).strip() or "unlabeled"
         out_dir = os.path.join("ml", "data", label)
         os.makedirs(out_dir, exist_ok=True)
         existing = [f for f in os.listdir(out_dir) if f.startswith("sample_") and f.endswith(".npy")]
