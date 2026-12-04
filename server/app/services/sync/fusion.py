@@ -32,6 +32,9 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Deque, List, Optional, Tuple
 
+import functools
+import json
+import os
 import numpy as np
 
 from app.core.config import get_settings
@@ -68,6 +71,19 @@ class FusedFrame:
 
 
 
+@functools.lru_cache(maxsize=1)
+def _rest_pose() -> Optional[dict]:
+    """AI Hub 수어자가 손을 내리고 쉬는 모양 (손목 기준 정규화 좌표). 시연 묶음의 ml/models/rest_pose.json"""
+    path = os.path.join(os.path.dirname(settings.ONNX_MODEL_PATH), "rest_pose.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return {"hands": [np.asarray(d["right"], np.float32), np.asarray(d["left"], np.float32)],
+                "flex": [np.asarray(d["flex_right"], np.float32), np.asarray(d["flex_left"], np.float32)]}
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 class SensorFusionModule:
     """
     Thread-safe sensor fusion for one WebSocket session.
@@ -76,6 +92,7 @@ class SensorFusionModule:
 
     def __init__(self) -> None:
         self._window: Deque[FusedFrame] = deque(maxlen=settings.WINDOW_SIZE)
+        self._last_hand = [None, None]   # 손마다 (시각, 63 좌표, 5 굽힘) — 잠깐 놓친 손을 이어 붙인다
 
     # ─────────────────────── public API ─────────────────────────
 
@@ -94,7 +111,7 @@ class SensorFusionModule:
         if v_conf < settings.VISION_CONFIDENCE_MIN:
             vision_feat = np.zeros(VISION_DIM, dtype=np.float32)
 
-        fused = np.concatenate([vision_feat, flex_feat]).astype(np.float32)
+        fused = self._fill_missing_hand(vision_feat, flex_feat, frame.timestamp)
 
         ff = FusedFrame(
             timestamp=frame.timestamp,
@@ -140,6 +157,34 @@ class SensorFusionModule:
         self._window.clear()
 
     # ─────────────────────── internals ──────────────────────────
+
+    def _fill_missing_hand(self, vision: np.ndarray, flex: np.ndarray, ts: float) -> np.ndarray:
+        """
+        모델 입력에서 안 보이는 손을 0 대신 채운다.
+        학습 데이터(AI Hub 3D)에는 쉬고 있는 손까지 늘 양손이 다 있어서, 웹캠 화면 밖으로 내린 손을 0 으로 넣으면
+        한 손 수어도 확신이 거의 0 으로 떨어진다 (AI Hub 클립으로 실측: '아프다' 2등 p=0.03 → 쉬는 손으로 채우면 1등 p=0.89).
+        잠깐 놓친 손(0.5초 이내)은 마지막 모양을, 그 밖에는 AI Hub 의 쉬는 손 모양(ml/models/rest_pose.json)을 넣는다.
+        두 손 다 안 보이면 그대로 0 (수어를 하지 않는 중).
+        """
+        v = vision.copy()
+        f = flex.copy()
+        seen = [bool(np.abs(v[i * 63:(i + 1) * 63]).sum() > 0) for i in (0, 1)]
+        for i in (0, 1):
+            if seen[i]:
+                self._last_hand[i] = (ts, v[i * 63:(i + 1) * 63].copy(), f[i * 5:(i + 1) * 5].copy())
+        if any(seen):
+            rest = _rest_pose()
+            for i in (0, 1):
+                if seen[i]:
+                    continue
+                last = self._last_hand[i]
+                if last is not None and ts - last[0] <= 0.5:
+                    v[i * 63:(i + 1) * 63], f[i * 5:(i + 1) * 5] = last[1], last[2]
+                elif rest is not None:
+                    v[i * 63:(i + 1) * 63] = rest["hands"][i]
+                    if not np.abs(f[i * 5:(i + 1) * 5]).sum():
+                        f[i * 5:(i + 1) * 5] = rest["flex"][i]
+        return np.concatenate([v, f]).astype(np.float32)
 
     def _extract_vision(
         self,
