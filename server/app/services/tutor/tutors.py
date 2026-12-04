@@ -27,6 +27,7 @@ from app.models.schemas.ws_messages import (
     Utterance,
 )
 from app.core.config import get_settings
+from app.services.avatar import expression
 from app.services.avatar.controller import AvatarController
 from app.services.tutor import curriculum as cur
 from app.services.tutor import ksl_grammar as ksl
@@ -56,6 +57,17 @@ def _josa(word: str, pair: str) -> str:
 def _q(word: str, pair: str) -> str:
     """'병원'을, '아프다'를 처럼 따옴표 + 조사"""
     return f"'{word}'" + _josa(word, pair)[len(word):]
+
+
+def _face(gloss: List[str], text: str = "") -> dict:
+    """목표 카드에 넣을 표정 안내 (비수지 신호)"""
+    kind, note = expression.face_note(gloss, text)
+    return {"face": note, "face_kind": kind}
+
+
+def _with_face(desc: str, gloss: List[str], text: str = "") -> str:
+    note = expression.face_note(gloss, text)[1]
+    return f"{desc} 표정: {note}" if note else desc
 
 
 def _clips(gloss: List[str]) -> List[str]:
@@ -130,7 +142,7 @@ class WordTutor(BaseTutor):
             mode=self.mode, title=self.title, step=min(self.index + 1, len(self.words)),
             total=len(self.words), correct=self.correct, attempts=self.attempts, done=done,
             target=LessonTarget(gloss=[w], text=w, description=cur.KSL_DESCRIPTIONS.get(w),
-                                clips=_clips([w])),
+                                clips=_clips([w]), **_face([w], w)),
         )
 
     def expected_gloss(self) -> Optional[str]:
@@ -163,14 +175,14 @@ class WordTutor(BaseTutor):
             return [self._state(), _reply(f"다음 단어 '{self.target}'로 넘어갈게요.", "prompt", [self.target])]
         if action in ("hint", "repeat"):
             desc = cur.KSL_DESCRIPTIONS.get(w, "제 동작을 천천히 다시 보여 드릴게요.")
-            return [_reply(f"'{w}': {desc}", "hint", [w])]
+            return [_reply(f"'{w}': {_with_face(desc, [w], w)}", "hint", [w])]
         return []
 
     async def _feedback(self, target: str, recognized: str) -> str:
         desc = cur.KSL_DESCRIPTIONS.get(target)
         heard = f"'{recognized}'로 보였어요. " if recognized else ""
         if desc:
-            return f"{heard}{_q(target, '은는')} 이렇게 해요: {desc}"
+            return f"{heard}{_q(target, '은는')} 이렇게 해요: {_with_face(desc, [target], target)}"
         text = await self.llm.complete(
             "당신은 한국 수어(KSL) 교정 튜터입니다. 반드시 한국어로 1~2문장만 답하고, "
             "손 모양·위치·움직임만 설명하세요. 동작을 지어내지 마세요.",
@@ -203,7 +215,8 @@ class SentenceTutor(BaseTutor):
             correct=self.correct, attempts=self.attempts, done=done, partner_line=t["partner"],
             target=LessonTarget(gloss=t["gloss"], text=t["text"], clips=_clips(t["gloss"]),
                                 matched=self.matched,
-                                description=" → ".join(t["gloss"]) + " 순서로 표현해요."),
+                                description=" → ".join(t["gloss"]) + " 순서로 표현해요.",
+                                **_face(t["gloss"], t["text"])),
         )
 
     async def opening(self) -> list:
@@ -232,7 +245,8 @@ class SentenceTutor(BaseTutor):
         if not hit:
             self.matched = 0
             return [self._state(), _reply(
-                f"'{' '.join(gloss)}'로 보였어요. '{t['text']}'는 {' → '.join(target)} 순서로 해 보세요.", "feedback", target)]
+                _with_face(f"'{' '.join(gloss)}'로 보였어요. '{t['text']}'는 {' → '.join(target)} 순서로 해 보세요.",
+                           target, t["text"]), "feedback", target)]
         self.correct += 1
         self.matched = 0
         if self.turn + 1 >= len(self.sc["turns"]):
@@ -270,7 +284,8 @@ class SentenceTutor(BaseTutor):
                 self.turn += 1
             return [self._state(), _reply(self.cur_turn["partner"], "prompt")]
         if action in ("hint", "repeat"):
-            return [_reply(f"'{t['text']}'는 {' → '.join(t['gloss'])} 순서예요. 제 동작을 보세요.", "hint", t["gloss"])]
+            return [_reply(_with_face(f"'{t['text']}'는 {' → '.join(t['gloss'])} 순서예요. 제 동작을 보세요.",
+                                      t["gloss"], t["text"]), "hint", t["gloss"])]
         if action == "clear":
             self.matched = 0
             return [self._state()]

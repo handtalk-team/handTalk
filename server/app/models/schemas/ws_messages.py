@@ -101,6 +101,8 @@ class LessonTarget(BaseModel):
     description: Optional[str] = None    # 동작 설명 (단어 모드)
     clips: List[str] = []                # 아바타 시범 클립
     matched: int = 0                     # 지금까지 순서대로 맞춘 글로스 수
+    face: Optional[str] = None           # 표정 설명 (비수지 신호: 질문·부정·감정)
+    face_kind: Optional[str] = None      # 아바타 표정 이름 (face-rig.js EXPRESSIONS)
 
 
 class LessonState(BaseModel):

@@ -175,7 +175,7 @@ export function render(root, { mode = 'word', id = '' }) {
       live._t = setTimeout(() => { live.hidden = true; }, 1800);
     }));
     offs.push(on('lesson', (l) => {
-      renderTarget(target, l, mode);
+      renderTarget(target, l, mode, (kind) => avatar?.showExpression?.(kind));
       if (mode !== 'free_talk') applyDemo(l.done ? [] : (l.target?.clips || []));
     }));
     offs.push(on('utterance', (u) => {
@@ -245,7 +245,28 @@ const GUIDE = {
 
 const KIND = { prompt: '선생님', correct: '정답', feedback: '교정', hint: '힌트', reply: '선생님' };
 
-function renderTarget(el, l, mode) {
+const FACE_LABEL = {
+  yn: '예/아니오 질문', wh: '의문사 질문', neg: '부정', happy: '밝은 표정', sad: '슬픈 표정', sorry: '미안한 표정',
+  angry: '화난 표정', fear: '겁먹은 표정', disgust: '싫은 표정', tired: '지친 표정', pain: '아픈 표정',
+  surprise: '놀란 표정', emphasis: '강조',
+};
+
+/** 표정 안내 + '표정 보기' (누르는 동안 선생님이 그 표정을 지어 보인다) */
+function faceNote(t, showFace) {
+  let on = false, timer = 0;
+  const btn = h('button.btn.btn-sm.face-btn', { type: 'button' }, '표정 보기');
+  const stop = () => { on = false; clearTimeout(timer); showFace(null); btn.textContent = '표정 보기'; btn.removeAttribute('aria-pressed'); };
+  btn.onclick = () => {
+    if (on) return stop();
+    on = true; showFace(t.face_kind); btn.textContent = '그만 보기'; btn.setAttribute('aria-pressed', 'true');
+    timer = setTimeout(stop, 4000);
+  };
+  return h('div.face-note',
+    h('div.face-head', h('span.face-tag', '표정'), h('b', FACE_LABEL[t.face_kind] || ''), t.face_kind ? btn : null),
+    h('p', t.face));
+}
+
+function renderTarget(el, l, mode, showFace = () => {}) {
   clear(el);
   const pct = l.total ? Math.round(((l.step - (l.done ? 0 : 1)) / l.total) * 100) : 0;
   if (mode !== 'free_talk') {
@@ -265,6 +286,7 @@ function renderTarget(el, l, mode) {
           { dataset: i < t.matched ? { done: '' } : i === t.matched ? { active: '' } : {} }, g))));
     }
     if (t.description && mode === 'word') el.append(h('div.desc', t.description));
+    if (t.face && mode !== 'free_talk') el.append(faceNote(t, showFace));
   }
   if (l.done) el.append(h('span.chip.chip-ok', '이 과정을 모두 마쳤어요'));
 }

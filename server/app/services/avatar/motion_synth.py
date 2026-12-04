@@ -23,7 +23,7 @@ import numpy as np
 
 from app.core.config import local_or
 
-from app.services.avatar import arm_ik, hand_limits, handshape
+from app.services.avatar import arm_ik, expression, hand_limits, handshape
 
 logger = logging.getLogger(__name__)
 
@@ -145,9 +145,15 @@ class MotionSynth:
             return None
         known = [g for g in gloss if self.model.knows(g)]
         kp = self.shaper.apply(kp, JOINTS, known, self.model.last_spans)   # 손가락을 단어별 사전 손 모양으로
+        n_word, lead = len(kp), 0
         if self.rest_kp is not None:
             r = self.rest_kp
             kp = np.concatenate([r[None], _bridge(r, kp[0], EDGE), kp, _bridge(kp[-1], r, EDGE), r[None]])
+            lead = 1 + EDGE
+        # 글로스마다 (시작, 끝) — 최종 동작 길이에 대한 비율 (표정을 단어에 맞춰 얹는 데 쓴다)
+        total = max(1, len(kp) - 1)
+        spans = self.model.last_spans if len(known) > 1 else [(0, n_word)]
+        self.last_word_spans = [((lead + a) / total, (lead + min(b, n_word)) / total) for a, b in spans]             if len(spans) == len(known) else None
         return self.to_message(kp, loop, loop_gap)
 
     def rest(self) -> Optional[dict]:
@@ -181,22 +187,10 @@ def get_synth() -> Optional[MotionSynth]:
         return None
 
 
-WH_WORDS = {"무엇", "어디", "언제", "누구", "왜", "어떻게", "몇", "얼마", "방법", "곳", "몇호"}
-NEG_WORDS = {"없다", "아니다", "안되다", "못하다", "불가능", "싫다", "모르다", "안"}
-
-
-def non_manual(text: str, gloss: Sequence[str]) -> Optional[dict]:
-    """한국수어 비수지 신호(표정·머리 움직임): 의문사 질문 / 예·아니오 질문 / 부정.
-    문장 뒷부분(의문사·부정어가 나오는 곳)에 얹는다. start, end 는 동작 길이에 대한 비율."""
-    if not gloss:
-        return None
-    if any(g in NEG_WORDS for g in gloss):
-        return {"kind": "neg", "start": 0.45, "end": 0.95}
-    if gloss[-1] in WH_WORDS or any(g in WH_WORDS for g in gloss[-2:]):
-        return {"kind": "wh", "start": 0.4, "end": 0.97}
-    if (text or "").strip().endswith("?"):
-        return {"kind": "yn", "start": 0.5, "end": 0.97}
-    return None
+def non_manual(text: str, gloss: Sequence[str], spans=None) -> Optional[list]:
+    """한국수어 비수지 신호(표정·머리 움직임) 구간 목록: 문법 표정(질문·부정) + 감정 단어 표정.
+    start, end 는 동작 길이에 대한 비율. 자세한 규칙은 expression.py"""
+    return expression.events(text, gloss, spans)
 
 
 def motion_for(data: dict) -> Optional[dict]:
@@ -209,7 +203,7 @@ def motion_for(data: dict) -> Optional[dict]:
         gloss = [g for g in data.get("gloss") or [] if synth.knows(g)]
         msg = synth.from_gloss(gloss) if gloss else None
         if msg:
-            msg["nms"] = non_manual(data.get("text", ""), gloss)
+            msg["nms"] = non_manual(data.get("text", ""), gloss, getattr(synth, "last_word_spans", None))
         return msg
     if kind == "lesson":
         target = data.get("target") or {}
@@ -218,6 +212,6 @@ def motion_for(data: dict) -> Optional[dict]:
         # 따라 하라고 보여 주는 시범은 조금 천천히 (손이 닿는 짧은 순간도 내장 그래픽에서 보이게)
         msg = synth.from_gloss(gloss, loop=True, loop_gap=1.8, speed=DEMO_SPEED) if gloss else synth.rest()
         if msg and gloss:
-            msg["nms"] = non_manual(target.get("text", ""), gloss)
+            msg["nms"] = non_manual(target.get("text", ""), gloss, getattr(synth, "last_word_spans", None))
         return msg
     return None

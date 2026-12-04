@@ -9,6 +9,8 @@
  * 본마다 기준 회전 차이(offset)를 구해 둔다. 몸과 옷 메시는 각자 같은 동작을 받는다 (Unreal 과 같은 방식).
  */
 
+import { FaceRig, EXPRESSIONS } from './face-rig.js';
+
 const GLB_URL = 'assets/avatar/web/tutor.glb';        // 몸 + 옷 (원본 메시에서 내보냄, 스킨 가중치 정확)
 const FACE_URL = 'assets/avatar/web/tutor_face.glb';  // 얼굴 (렌더 데이터에서 내보냄: 원본 메시 내보내기에는 얼굴이 빠진다)
 const REF_URL = 'assets/avatar/ref_pose.json';
@@ -75,6 +77,13 @@ class MotionPlayer {
   }
 }
 
+/** 서버 비수지 신호: 예전 한 개({kind,start,end}) 또는 목록 → 목록 */
+function normNms(nms) {
+  if (!nms) return null;
+  const list = (Array.isArray(nms) ? nms : [nms]).filter((e) => e && e.kind && e.end > e.start);
+  return list.length ? list : null;
+}
+
 function parseMotion(msg) {
   const nb = msg.bones.length;
   const q = [];
@@ -84,7 +93,7 @@ function parseMotion(msg) {
   }
   const n = q.length / nb;
   const fps = msg.fps || 30;
-  return { bones: msg.bones, q, n, fps, loop: !!msg.loop, loopGap: msg.loop_gap || 0, duration: n > 1 ? (n - 1) / fps : 0, nms: msg.nms || null };
+  return { bones: msg.bones, q, n, fps, loop: !!msg.loop, loopGap: msg.loop_gap || 0, duration: n > 1 ? (n - 1) / fps : 0, nms: normNms(msg.nms) };
 }
 
 /** GLTFLoader 는 같은 이름의 노드에 _1, _2 를 붙이므로 (메시마다 뼈대가 따로 있음) 원래 본 이름을 되살린다 */
@@ -137,7 +146,12 @@ export class WebAvatarStage {
   #pose = []; #tmp = [];
   #m = new THREE.Matrix4(); #q = new THREE.Quaternion();
   #ratio = 1; #maxRatio = 1; #frames = 0; #fpsT0 = 0;
-  #brows = null;
+  #brows = null; #last = 0;
+  #face = null;            // 얼굴 표정 (face-rig.js)
+  #held = null;            // 수동 표정 { name, t0 } (수업 화면의 '표정 보기')
+  #blink = { next: 0, t0: -1 };
+  #expr = {};              // 지금 표정 단위 가중치 (부드럽게 따라감)
+  blinking = true;
 
   constructor(el) {
     this.#el = el;
@@ -207,6 +221,14 @@ export class WebAvatarStage {
       face.scene.traverse((o) => { if (o.isSkinnedMesh && !faceSkin) faceSkin = o; });
       if (faceSkin) this.#rigs.push(this.#buildRig(faceSkin));
       await this.#addHair(face);
+      let head = null;
+      face.scene.traverse((o) => { if (o.userData.boneName === 'head' && !head) head = o; });
+      if (head) {
+        try {
+          this.#face = new FaceRig(face.scene, head);
+          if (this.#brows) this.#face.bindBrows(this.#brows.obj, head);
+        } catch (e) { console.warn('[web-avatar] 얼굴 표정 없음', e); }
+      }
     }
     this.#frame(root);
     this.#connect();
@@ -329,10 +351,57 @@ export class WebAvatarStage {
         o.node.quaternion.copy(parentW).invert().multiply(wq);
       }
     }
-    if (this.#brows) {
-      const b = this.#brows;
-      b.obj.position.copy(b.base).addScaledVector(b.up, nm.brow * b.scale);
+  }
+
+  /** 얼굴 표정: 비수지 신호·감정 표정 + 깜박임. 동작(#applyPose) 다음에 부른다. */
+  #applyFace(now, dt) {
+    const f = this.#face;
+    if (!f) return;
+    const target = {};
+    const add = (name, k) => {
+      const ex = EXPRESSIONS[name];
+      if (!ex || k <= 0) return;
+      for (const [au, v] of Object.entries(ex)) target[au] = Math.max(target[au] || 0, v * k);
+    };
+    for (const [name, k] of this.#events(now)) add(name, k);
+    if (this.#held) add(this.#held.name, Math.min(1, (performance.now() / 1000 - this.#held.t0) / 0.25));
+    // 표정이 갑자기 바뀌지 않게 따라간다 (약 0.12초)
+    const a = 1 - Math.exp(-(dt || 1 / 60) / 0.12);
+    for (const k of new Set([...Object.keys(this.#expr), ...Object.keys(target)])) {
+      this.#expr[k] = (this.#expr[k] || 0) + ((target[k] || 0) - (this.#expr[k] || 0)) * a;
     }
+    // 깜박임: 2.5~5.5초마다 0.16초 (눈을 감고 있는 표정이면 덜 깜박여도 티가 안 남)
+    const bl = this.#blink;
+    if (!bl.next) bl.next = now + 1.5 + Math.random() * 3;
+    if (this.blinking && now >= bl.next && bl.t0 < 0) { bl.t0 = now; bl.next = now + 2.5 + Math.random() * 3; }
+    let blink = 0;
+    if (bl.t0 >= 0) {
+      const u = (now - bl.t0) / 0.16;
+      if (u >= 1) bl.t0 = -1; else blink = Math.sin(u * Math.PI);
+    }
+    f.set({ ...this.#expr, blink: Math.max(this.#expr.blink || 0, blink) });
+    f.apply();
+  }
+
+  /** 지금 시각에 켜져 있는 표정들 [이름, 세기 0~1] (서버 motion.nms 구간) */
+  #events(now) {
+    const p = this.#player, m = p.current;
+    if (!m || !m.nms || !m.duration) return [];
+    let t = now - p.start;
+    if (m.loop) t %= m.duration + m.loopGap;
+    const out = [];
+    for (const ev of m.nms) {
+      const a = ev.start * m.duration, b = ev.end * m.duration, ramp = Math.min(0.25, (b - a) / 3);
+      if (t < a || t > b) continue;
+      const w = Math.min(1, (t - a) / ramp, (b - t) / ramp);
+      out.push([ev.kind, w * w * (3 - 2 * w) * (ev.w ?? 1), ev, t - a]);
+    }
+    return out;
+  }
+
+  /** 표정을 직접 보여 준다 (수업 화면의 '표정 보기'). name 이 없으면 끈다. */
+  showExpression(name) {
+    this.#held = name && EXPRESSIONS[name] ? { name, t0: performance.now() / 1000 } : null;
   }
 
   /**
@@ -340,20 +409,19 @@ export class WebAvatarStage {
    * 예/아니오 질문(yn) = 눈썹 올리고 고개 앞으로, 부정(neg) = 고개 젓기. 서버 motion.nms 의 구간에만.
    */
   #nonManual(now) {
-    const out = { head: null, neck: null, brow: 0 };
-    const p = this.#player, m = p.current;
-    if (!m || !m.nms || !m.duration) return out;
-    let t = now - p.start;
-    if (m.loop) t %= m.duration + m.loopGap;
-    const a = m.nms.start * m.duration, b = m.nms.end * m.duration, ramp = 0.25;
-    if (t < a || t > b) return out;
-    const w = Math.min(1, (t - a) / ramp, (b - t) / ramp);
-    const e = w * w * (3 - 2 * w);
+    const out = { head: null, neck: null };
     const D = THREE.MathUtils.degToRad;
     const eul = new THREE.Euler();
-    if (m.nms.kind === 'yn') { eul.set(D(9) * e, 0, 0); out.brow = 0.004 * e; }
-    else if (m.nms.kind === 'wh') { eul.set(D(6) * e, 0, D(5) * e); out.brow = -0.003 * e; }
-    else if (m.nms.kind === 'neg') { eul.set(0, D(11) * e * Math.sin((t - a) * Math.PI * 2 * 2.2), 0); out.brow = -0.002 * e; }
+    let x = 0, y = 0, z = 0;
+    for (const [kind, e, , dt] of this.#events(now)) {
+      if (kind === 'yn') x += D(9) * e;                                     // 고개 앞으로
+      else if (kind === 'wh') { x += D(6) * e; z += D(5) * e; }             // 고개 살짝 앞·옆으로
+      else if (kind === 'neg') y += D(11) * e * Math.sin(dt * Math.PI * 2 * 2.2);   // 고개 젓기
+      else if (kind === 'sad' || kind === 'sorry' || kind === 'tired') x += D(5) * e;   // 고개 숙임
+      else if (kind === 'surprise' || kind === 'fear') x -= D(4) * e;                  // 고개 뒤로
+    }
+    if (!x && !y && !z) return out;
+    eul.set(x, y, z);
     out.head = new THREE.Quaternion().setFromEuler(eul);
     out.neck = new THREE.Quaternion().slerp(out.head, 0.4);
     return out;
@@ -364,6 +432,8 @@ export class WebAvatarStage {
     this.#raf = requestAnimationFrame(() => this.#loop());
     const now = performance.now();
     this.#applyPose(now / 1000);
+    this.#applyFace(now / 1000, this.#last ? (now - this.#last) / 1000 : 0);
+    this.#last = now;
     this.#renderer.render(this.#scene, this.#camera);
     this.#adapt(now);
   }
@@ -395,13 +465,14 @@ export class WebAvatarStage {
   }
 
   /** 점검용: 내부 상태 */
-  debug() { return { rigs: this.#rigs, axis: this.#axis, scene: this.#scene }; }
+  debug() { return { rigs: this.#rigs, axis: this.#axis, scene: this.#scene, face: this.#face, camera: this.#camera, expr: this.#expr }; }
 
   /** 점검용: 지금 동작의 t 초 자세를 바로 그린다 (화면이 숨겨져 애니메이션 프레임이 멈출 때) */
   renderAt(t) {
     const p = this.#player;
     const now = (p.start || 0) + t;
     this.#applyPose(now);
+    this.#applyFace(now, 1);
     this.#renderer.render(this.#scene, this.#camera);
   }
 
