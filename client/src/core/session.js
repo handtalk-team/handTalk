@@ -42,7 +42,7 @@ export function isServerOnline() { return ws.isOpen(); }
 export function attachCamera(cam) {
   camera = cam;
   cam.drawLandmarks = loadSettings().showLandmarks;
-  cam.onFrame(({ right, left }) => {
+  cam.onFrame(({ right, left, face }) => {
     fpsCount += 1;
     const now = performance.now();
     if (now - fpsT >= 1000) {
@@ -51,6 +51,7 @@ export function attachCamera(cam) {
       fpsT = now;
     }
     emit('hands', { right, left });
+    emit('face', face || null);
     if (!state.session?.active || !ws.isOpen()) return;
     ws.send({
       type: 'frame',
@@ -61,6 +62,7 @@ export function attachCamera(cam) {
         camera: right ?? null,
         camera_left: left ?? null,
         glove: null,
+        face: face || null,
       },
     });
   });

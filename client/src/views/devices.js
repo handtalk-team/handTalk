@@ -10,6 +10,7 @@ export function render(root) {
   const video = h('video', { autoplay: true, muted: true, playsinline: true });
   const canvas = h('canvas');
   const handsChip = h('span.chip', '손 인식 대기');
+  const faceChip = h('span.chip', { title: '표정·머리 움직임 (비수지 신호)' }, '얼굴 대기');
   const fpsChip = h('span.chip.num', '0 fps');
   const camera = new CameraCapture(video, canvas);
   const rc = camera.recolor;
@@ -86,6 +87,10 @@ export function render(root) {
   }
 
   const offs = [
+    on('face', (f) => {
+      faceChip.textContent = f ? (f.label || '얼굴 인식 중') : '얼굴 대기';
+      faceChip.className = `chip ${f?.label ? 'chip-ok' : ''}`;
+    }),
     on('hands', ({ right, left }) => {
       const n = (right ? 1 : 0) + (left ? 1 : 0);
       handsChip.textContent = n ? `손 ${n}개 인식 중` : '손 인식 대기';
@@ -100,7 +105,7 @@ export function render(root) {
       h('p', '수업 전에 카메라와 장갑이 잘 인식되는지 확인하세요.'))),
     h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: '16px', alignItems: 'start' } },
       h('div.card', { style: { overflow: 'hidden' } },
-        h('div.camera-wrap', { style: { aspectRatio: '4 / 3' } }, video, canvas, h('div.cam-hud', handsChip, fpsChip)),
+        h('div.camera-wrap', { style: { aspectRatio: '4 / 3' } }, video, canvas, h('div.cam-hud', handsChip, faceChip, fpsChip)),
         h('div.signal', h('span.muted', { style: { fontSize: '13px' } }, '손 전체가 화면에 들어오도록 앉고, 뒤쪽 배경은 단순할수록 좋아요.'))),
       h('div.card.card-pad',
         h('h2', { style: { fontSize: 'var(--fs-l)' } }, '장갑 색 보정'),

@@ -88,8 +88,9 @@ class BaseTutor:
     async def opening(self) -> list:
         return []
 
-    async def on_sentence(self, gloss: List[str]) -> list:
-        """문장 인식 모델이 수어 한 문장을 글로스 순서로 읽었을 때 (프리토킹·상황 문장)"""
+    async def on_sentence(self, gloss: List[str], nms: Optional[str] = None) -> list:
+        """문장 인식 모델이 수어 한 문장을 글로스 순서로 읽었을 때 (프리토킹·상황 문장).
+        nms: 그 문장 동안 보인 비수지 신호 — 'neg' 부정, 'wh' 의문사 질문, 'yn' 예/아니오 질문"""
         return []
 
     def wants_sentence_only(self, vocab: set) -> bool:
@@ -195,6 +196,19 @@ class WordTutor(BaseTutor):
 
 # ─────────────────────── 상황별 문장 ───────────────────────────────
 
+def _face_comment(text: str, gloss: List[str], nms: Optional[str]) -> str:
+    """목표 문장에 필요한 표정(비수지 신호)과 사용자가 지은 표정을 비교한 한마디"""
+    from app.services.avatar.motion_synth import non_manual
+    want = (non_manual(text, gloss) or {}).get("kind")
+    tips = {"neg": "부정 문장은 고개를 저어 주세요", "wh": "의문사 질문은 눈썹을 모아 찡그려 주세요",
+            "yn": "예/아니오 질문은 끝에 눈썹을 올려 주세요"}
+    if want and nms == want:
+        return "표정까지 정확해요! "
+    if want:
+        return f"다음엔 {tips[want]}. "
+    return ""
+
+
 class SentenceTutor(BaseTutor):
     mode = "sentence"
 
@@ -233,7 +247,7 @@ class SentenceTutor(BaseTutor):
     def allowed_glosses(self) -> Optional[set]:
         return {g for turn in self.sc["turns"] for g in turn["gloss"]}
 
-    async def on_sentence(self, gloss: List[str]) -> list:
+    async def on_sentence(self, gloss: List[str], nms: Optional[str] = None) -> list:
         t = self.cur_turn
         target = t["gloss"]
         if not gloss:
@@ -249,11 +263,12 @@ class SentenceTutor(BaseTutor):
                            target, t["text"]), "feedback", target)]
         self.correct += 1
         self.matched = 0
+        face = _face_comment(t["text"], target, nms)
         if self.turn + 1 >= len(self.sc["turns"]):
             return [self._state(done=True),
-                    _reply(f"{random.choice(PRAISE)} '{self.sc['title']}' 상황을 모두 마쳤어요.", "correct", ["감사"])]
+                    _reply(f"{random.choice(PRAISE)} {face}'{self.sc['title']}' 상황을 모두 마쳤어요.", "correct", ["감사"])]
         self.turn += 1
-        return [self._state(), _reply(f"{random.choice(PRAISE)} {self.cur_turn['partner']}", "correct")]
+        return [self._state(), _reply(f"{random.choice(PRAISE)} {face}{self.cur_turn['partner']}", "correct")]
 
     async def on_sign(self, result: RecognitionResult) -> list:
         self.attempts += 1
@@ -345,12 +360,13 @@ class FreeTalkTutor(BaseTutor):
         self.last_sign_t = time.monotonic()
         return [Utterance(gloss=list(self.buffer))]
 
-    async def on_sentence(self, gloss: List[str]) -> list:
+    async def on_sentence(self, gloss: List[str], nms: Optional[str] = None) -> list:
         # 문장 모델이 한 문장을 통째로 읽었으면 단어 인식으로 모은 것 대신 그걸로 바로 답한다
         if not gloss or not self.listening():
             return []
         self.attempts += 1
         self.buffer = list(gloss)
+        self.nms = nms
         return await self._respond()
 
     async def tick(self) -> list:
@@ -375,7 +391,11 @@ class FreeTalkTutor(BaseTutor):
         self.busy_until = time.monotonic() + 60.0   # 답이 올 때까지 (답이 오면 수어 길이만큼으로 다시 정함)
         self.turns += 1
         self.correct += 1
-        self.history.append({"role": "user", "content": " ".join(said)})
+        # 표정으로 질문·부정을 나타냈으면 LLM 이 알 수 있게 덧붙인다
+        from app.services.recognition.nms import SPOKEN
+        nms, self.nms = getattr(self, "nms", None), None
+        content = " ".join(said) + (f" (표정: {SPOKEN[nms]})" if nms else "")
+        self.history.append({"role": "user", "content": content})
         if self.emit:
             # 답에 몇 초 걸리므로 영상 처리를 막지 않게 따로 돌리고, 그동안 '생각 중'을 띄운다
             asyncio.create_task(self._answer_later())

@@ -87,10 +87,11 @@ export function render(root, { mode = 'word', id = '' }) {
     const canvas = h('canvas');
     camOff = h('div.cam-off', { hidden: true });
     const handsChip = h('span.chip', '손 인식 대기');
+    const faceChip = h('span.chip', { title: '표정·머리 움직임 (비수지 신호)' }, '얼굴 대기');
     const fpsChip = h('span.chip.num', '0 fps');
     const live = h('div.live-word', { hidden: true });
     const confBar = h('i', { style: { width: '0%' } });
-    const camWrap = h('div.camera-wrap', video, canvas, camOff, h('div.cam-hud', handsChip, fpsChip), live);
+    const camWrap = h('div.camera-wrap', video, canvas, camOff, h('div.cam-hud', handsChip, faceChip, fpsChip), live);
 
     // 거울 모드: 선생님을 좌우로 뒤집어 보여 준다. 기본은 실제로 마주 본 모습(선생님 오른손이 화면 왼쪽).
     // 거울 모드에서는 선생님 오른손이 화면 오른쪽에 와서, 거울 보듯 같은 쪽 손으로 따라 하기 쉽다.
@@ -188,6 +189,10 @@ export function render(root, { mode = 'word', id = '' }) {
         transcript.append(thinking);
         transcript.scrollTop = transcript.scrollHeight;
       }
+    }));
+    offs.push(on('face', (f) => {
+      faceChip.textContent = f ? (f.label || '얼굴 인식 중') : '얼굴 대기';
+      faceChip.className = `chip ${f?.label ? 'chip-ok' : ''}`;
     }));
     offs.push(on('hands', ({ right, left }) => {
       const n = (right ? 1 : 0) + (left ? 1 : 0);

@@ -4,6 +4,7 @@
  * 장갑을 끼면 MediaPipe 가 손을 못 찾으므로 GloveRecolor 로 모델 입력만 피부색으로 바꾼다.
  */
 import { GloveRecolor } from './glove_recolor.js';
+import { FaceTracker } from './face.js';
 
 export const RECOLOR_KEY = 'handtalk.gloveRecolor';
 
@@ -16,6 +17,7 @@ export class CameraCapture {
   #callback = null;
   drawLandmarks = true;
   recolor = new GloveRecolor();
+  face = new FaceTracker();   // 표정·머리 움직임 (비수지 신호)
 
   constructor(videoEl, canvasEl) {
     this.#video = videoEl;
@@ -45,11 +47,13 @@ export class CameraCapture {
     this.#hands = new Hands({ locateFile: (f) => `vendor/mediapipe/hands/${f}` });
     this.#hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.3, minTrackingConfidence: 0.3 });
     this.#hands.onResults((r) => this.#onResults(r));
+    this.face.load();   // 기다리지 않음: 준비되면 그때부터 표정도 읽는다
     this.#mpCamera = new Camera(this.#video, {
       onFrame: async () => {
         if (!this.#hands) return;
         const image = this.recolor.active ? this.recolor.process(this.#video) : this.#video;
         await this.#hands.send({ image });
+        this.face.detect(this.#video);
       },
       width: 640, height: 480,
     });
@@ -89,6 +93,6 @@ export class CameraCapture {
       };
       if (label === 'Right') right = data; else left = data;
     });
-    this.#callback?.({ right, left });
+    this.#callback?.({ right, left, face: this.face.state });
   }
 }

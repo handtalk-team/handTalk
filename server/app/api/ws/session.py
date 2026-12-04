@@ -56,6 +56,7 @@ from app.services.tutor.llm import LLMClient
 from app.services.tutor.tutors import BaseTutor, make_tutor
 from app.services.recognition.engine import HybridRecognitionEngine
 from app.services.recognition.sentence import SentenceRecognizer
+from app.services.recognition.nms import LABELS as NMS_LABELS, NmsTracker
 from app.services.recognition.glove import (
     AutoGloveHub,
     AutoGloveSensor,
@@ -125,6 +126,7 @@ class SessionHandler:
         self._running = False
         self._recording = False
         self._glove_frame_counter = 0
+        self._nms = NmsTracker()   # 표정·머리 움직임 (비수지 신호)
         self._ws_active = True   # WebSocket 연결 동안 True, 종료 시 False
 
     # ─────────────────────── lifecycle ──────────────────────────
@@ -275,6 +277,9 @@ class SessionHandler:
             logger.warning("Bad SensorFrame: %s", e)
             return
 
+        if sensor_frame.face is not None:
+            self._nms.push(sensor_frame.face, sensor_frame.timestamp)
+
         # ── 녹화 중: 추론 없이 버퍼만 채우고 종료 ────────────────
         if self._recording:
             self._engine._fusion.push_frame(sensor_frame)
@@ -300,9 +305,13 @@ class SessionHandler:
                                 self._sentence.last_confidence, self._tutor.listening())
                     gloss = None
                 if gloss:
-                    await self._send(RecognitionResult(text=" ".join(gloss), confidence=1.0,
+                    nms = self._nms.summarize()
+                    text = " ".join(gloss) + (f" · {NMS_LABELS[nms]}" if nms else "")
+                    if nms:
+                        logger.info("nms: %s", nms)
+                    await self._send(RecognitionResult(text=text, confidence=1.0,
                                                        modality_weights=ModalityWeights(vision=1.0, glove=0.0)))
-                    for out in await self._tutor.on_sentence(gloss):
+                    for out in await self._tutor.on_sentence(gloss, nms=nms):
                         await self._send(out)
 
         # 연습 중인 목표 단어가 상위 후보 안에 있으면 그 단어로 본다 (웹캠 입력은 학습 데이터와 달라 1등이 자주 빗나감)

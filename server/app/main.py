@@ -19,7 +19,13 @@ import time
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+import mimetypes
+
 from fastapi.staticfiles import StaticFiles
+
+# Windows 레지스트리에 따라 .mjs·.wasm 이 엉뚱한 형식으로 나가면 브라우저가 모듈·WASM 을 안 읽는다 (표정 인식)
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("application/wasm", ".wasm")
 
 from app.api.routes.avatar import router as avatar_router
 from app.api.routes.curriculum import router as curriculum_router

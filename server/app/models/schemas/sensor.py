@@ -63,6 +63,21 @@ class GloveData(BaseModel):
     is_mock: bool = False
 
 
+class FaceData(BaseModel):
+    """웹캠 얼굴에서 읽은 비수지 신호 (client/src/core/face.js). 평소 표정 기준선을 뺀 값."""
+    brow_raise: float = 0.0
+    brow_furrow: float = 0.0
+    pitch: float = 0.0
+    yaw: float = 0.0
+    roll: float = 0.0
+    raised: bool = False
+    furrowed: bool = False
+    nod: bool = False
+    shake: bool = False
+    tilt: bool = False
+    label: str = ""
+
+
 class SensorFrame(BaseModel):
     timestamp: float = Field(default_factory=time.time)
     # Frame counter assigned by the client (camera fps reference)
@@ -72,3 +87,4 @@ class SensorFrame(BaseModel):
     camera_left: Optional[VisionData] = None   # 왼손
     glove: Optional[GloveData] = None          # 오른손 글러브
     glove_left: Optional[GloveData] = None     # 왼손 글러브
+    face: Optional[FaceData] = None            # 표정·머리 움직임 (비수지 신호)
