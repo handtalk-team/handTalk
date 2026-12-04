@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes.avatar import router as avatar_router
 from app.api.routes.curriculum import router as curriculum_router
 from app.api.routes.feedback import router as feedback_router
+from app.api.routes.glove import router as glove_router
 from app.api.routes.sessions import router as sessions_router
 from app.api.ws.session import avatar_endpoint, websocket_endpoint
 from app.core.config import get_settings
@@ -69,6 +70,7 @@ app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(feedback_router, prefix="/api/v1")
 app.include_router(curriculum_router, prefix="/api/v1")
 app.include_router(avatar_router, prefix="/api/v1")
+app.include_router(glove_router, prefix="/api/v1")
 
 # ── Serve web client static files ────────────────────────────────
 import mimetypes

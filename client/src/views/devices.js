@@ -54,6 +54,37 @@ export function render(root) {
   drawGlove('right', null);
   drawGlove('left', null);
 
+  // 장갑 보정: 편 손과 주먹의 센서 값을 재서, 학습 때 쓴 굽힘 값 범위에 맞춘다
+  const calibMsg = h('div', { style: { fontSize: 'var(--fs-l)', fontWeight: 600, minHeight: '1.6em', marginTop: '8px' } });
+  const calibBtn = h('button.btn.btn-primary.btn-sm', { onclick: () => runCalib() }, '장갑 보정 시작');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const countdown = async (text) => {
+    for (let s = 3; s > 0; s--) { calibMsg.textContent = `${text} … ${s}`; await sleep(1000); }
+    calibMsg.textContent = `${text} — 그대로 있어 주세요`;
+    await sleep(2200);
+  };
+  const record = async (pose) => {
+    const r = await fetch(`/api/v1/glove/calibrate/${pose}`, { method: 'POST' });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+    return r.json();
+  };
+  async function runCalib() {
+    calibBtn.disabled = true;
+    try {
+      await countdown('손가락을 쫙 펴세요');
+      await record('open');
+      await countdown('주먹을 꽉 쥐세요');
+      const res = await record('fist');
+      const sides = Object.keys(res).map((s) => (s === 'R' ? '오른손' : '왼손')).join(', ');
+      calibMsg.textContent = `보정 완료: ${sides}`;
+      toast('장갑 보정을 저장했어요. 이제 장갑 값이 인식에 쓰여요.');
+    } catch (e) {
+      calibMsg.textContent = `보정 실패: ${e.message || e}`;
+    } finally {
+      calibBtn.disabled = false;
+    }
+  }
+
   const offs = [
     on('hands', ({ right, left }) => {
       const n = (right ? 1 : 0) + (left ? 1 : 0);
@@ -87,7 +118,10 @@ export function render(root) {
         slider('contrast', '대비', 50, 200, '%'))),
     h('div.card.card-pad',
       h('div.section-head', h('h2', { style: { fontSize: 'var(--fs-l)' } }, '센서 장갑'), h('span.muted', { style: { fontSize: '13px' } }, '서버에 USB 로 연결된 ESP32 장갑의 굽힘 센서 값')),
-      h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px', marginTop: '12px' } }, gloveCols.left, gloveCols.right))));
+      h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px', marginTop: '12px' } }, gloveCols.left, gloveCols.right),
+      h('div', { style: { marginTop: '16px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' } },
+        calibBtn, h('span.muted', { style: { fontSize: '13px' } }, '장갑을 끼고 누르면 화면 안내대로 손을 폈다가 주먹을 쥐어요. 보정 전 장갑 값은 인식에 쓰지 않아요.')),
+      calibMsg)));
 
   session.attachCamera(camera);
   camera.start().catch((e) => toast(`카메라를 켤 수 없어요: ${e.message || e.name}`, 'error'));

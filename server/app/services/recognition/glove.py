@@ -26,10 +26,13 @@ Configuration (.env):
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from typing import Optional
 
 import serial  # pyserial
@@ -69,10 +72,23 @@ def _parse_line(line: str) -> Optional[tuple[str, GloveData]]:
     except ValueError:
         return None
 
-    flex_norm = [
-        float(max(0.0, min(1.0, (v - _FLEX_ZERO) / _FLEX_SCALE)))
-        for v in flex_raw
-    ]
+    cal = _calibration().get(side)
+    if cal:
+        # 보정값으로 펴기(0)~주먹(1) 비율을 구한 뒤, 학습 때 카메라에서 계산한 굽힘 값 범위로 옮긴다
+        flex_norm = []
+        for i, v in enumerate(flex_raw):
+            span = cal["fist"][i] - cal["open"][i]
+            t = (v - cal["open"][i]) / span if abs(span) > 1e-6 else 0.0
+            t = max(0.0, min(1.0, t))
+            flex_norm.append(float(SYN_OPEN[i] + t * (SYN_FIST[i] - SYN_OPEN[i])))
+        quality = 1.0
+    else:
+        flex_norm = [
+            float(max(0.0, min(1.0, (v - _FLEX_ZERO) / _FLEX_SCALE)))
+            for v in flex_raw
+        ]
+        # 보정 전 값은 학습 때 값과 크기가 달라 인식을 망치므로, 인식에는 쓰지 않는다 (화면 표시만)
+        quality = UNCALIBRATED_QUALITY
 
     accel = [ax / _ACCEL_SCALE * _G,
              ay / _ACCEL_SCALE * _G,
@@ -84,10 +100,67 @@ def _parse_line(line: str) -> Optional[tuple[str, GloveData]]:
     data = GloveData(
         flex=flex_norm,
         imu=IMUData(accel=accel, gyro=gyro, quaternion=_QUAT_IDENTITY),
-        ble_quality=1.0,
+        ble_quality=quality,
         is_mock=False,
     )
+    _remember_raw(side, flex_raw)
     return side, data
+
+
+# ── 장갑 보정 ──────────────────────────────────────────────────────────────────
+# 학습 데이터의 굽힘 값은 카메라 손 좌표에서 계산한 값이라 (fusion._estimate_flex)
+# 편 손은 0 근처, 주먹은 엄지 ~0.3 · 나머지 ~0.6 정도다. 장갑 값을 이 범위로 맞춘다.
+SYN_OPEN = [0.10, 0.05, 0.05, 0.05, 0.05]
+SYN_FIST = [0.30, 0.60, 0.60, 0.60, 0.55]
+UNCALIBRATED_QUALITY = 0.05   # fusion 은 0.1 이하면 장갑 대신 카메라로 굽힘을 계산한다
+
+CALIB_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "..", "ml", "models", "glove_calib.json")
+_calib_cache: dict = {"mtime": None, "data": {}}
+_raw_recent: dict[str, deque] = {"R": deque(maxlen=400), "L": deque(maxlen=400)}
+
+
+def _calibration() -> dict:
+    try:
+        m = os.path.getmtime(CALIB_PATH)
+    except OSError:
+        return {}
+    if m != _calib_cache["mtime"]:
+        try:
+            with open(CALIB_PATH, encoding="utf-8") as f:
+                _calib_cache["data"] = json.load(f)
+        except (OSError, ValueError):
+            _calib_cache["data"] = {}
+        _calib_cache["mtime"] = m
+    return _calib_cache["data"]
+
+
+def _remember_raw(side: str, raw: list) -> None:
+    _raw_recent[side].append((time.monotonic(), raw))
+
+
+def raw_average(side: str, seconds: float) -> Optional[list]:
+    """최근 seconds 초 동안의 원래 센서 값 평균 (없으면 None)"""
+    now = time.monotonic()
+    rows = [r for t, r in list(_raw_recent[side]) if now - t <= seconds]
+    if len(rows) < 5:
+        return None
+    return [sum(r[i] for r in rows) / len(rows) for i in range(5)]
+
+
+def save_calibration(side: str, pose: str, values: list) -> dict:
+    """pose: 'open' 또는 'fist'. 두 자세가 다 있으면 그 손은 보정된 것으로 본다."""
+    data = dict(_calibration())
+    entry = dict(data.get(side) or {})
+    pending = dict(data.get("_pending", {}).get(side) or {})
+    pending[pose] = [round(v, 1) for v in values]
+    if "open" in pending and "fist" in pending:
+        entry = {"open": pending["open"], "fist": pending["fist"]}
+        data[side] = entry
+    data.setdefault("_pending", {})[side] = pending
+    os.makedirs(os.path.dirname(CALIB_PATH), exist_ok=True)
+    with open(CALIB_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    return data
 
 
 # ── Abstract interface ─────────────────────────────────────────────────────────
