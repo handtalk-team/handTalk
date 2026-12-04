@@ -39,10 +39,10 @@ settings = get_settings()
 PRAISE = ["정확해요!", "잘하셨어요!", "훌륭해요!", "완벽해요!", "아주 자연스러워요!", "멋지게 해내셨어요!"]
 
 
-def _reply(text: str, kind: str, gloss: Optional[List[str]] = None) -> LLMResponse:
+def _reply(text: str, kind: str, gloss: Optional[List[str]] = None, face: Optional[str] = None) -> LLMResponse:
     gloss = gloss or []
     cmds = AvatarController.from_glosses(gloss) if gloss else AvatarController.text_to_commands(text)
-    return LLMResponse(text=text, avatar_commands=cmds, kind=kind, gloss=gloss)
+    return LLMResponse(text=text, avatar_commands=cmds, kind=kind, gloss=gloss, face=face)
 
 
 def _josa(word: str, pair: str) -> str:
@@ -196,16 +196,19 @@ class WordTutor(BaseTutor):
 
 # ─────────────────────── 상황별 문장 ───────────────────────────────
 
-def _face_comment(text: str, gloss: List[str], nms: Optional[str]) -> str:
-    """목표 문장에 필요한 표정(비수지 신호)과 사용자가 지은 표정을 비교한 한마디"""
+def _face_comment(text: str, gloss: List[str], nms: Optional[str]) -> tuple:
+    """목표 문장에 필요한 표정(비수지 신호)과 사용자가 지은 표정을 비교한 한마디와,
+    틀렸을 때 선생님이 지어 보일 올바른 표정 이름"""
     want = expression.grammar_of(text, gloss)
     tips = {"neg": "부정 문장은 고개를 저어 주세요", "wh": "의문사 질문은 눈썹을 모아 찡그려 주세요",
             "yn": "예/아니오 질문은 끝에 눈썹을 올려 주세요"}
     if want and nms == want:
-        return "표정까지 정확해요! "
+        return "표정까지 정확해요! ", None
     if want:
-        return f"다음엔 {tips[want]}. "
-    return ""
+        seen = {"neg": "고개 젓기", "wh": "찡그림", "yn": "눈썹 올림"}.get(nms or "")
+        lead = f"표정은 {seen}으로 보였어요. " if seen else ""
+        return f"{lead}다음엔 {tips[want]}, 제 얼굴처럼요. ", want
+    return "", None
 
 
 class SentenceTutor(BaseTutor):
@@ -262,12 +265,13 @@ class SentenceTutor(BaseTutor):
                            target, t["text"]), "feedback", target)]
         self.correct += 1
         self.matched = 0
-        face = _face_comment(t["text"], target, nms)
+        face, show = _face_comment(t["text"], target, nms)
         if self.turn + 1 >= len(self.sc["turns"]):
             return [self._state(done=True),
-                    _reply(f"{random.choice(PRAISE)} {face}'{self.sc['title']}' 상황을 모두 마쳤어요.", "correct", ["감사"])]
+                    _reply(f"{random.choice(PRAISE)} {face}'{self.sc['title']}' 상황을 모두 마쳤어요.", "correct",
+                           None if show else ["감사"], face=show)]
         self.turn += 1
-        return [self._state(), _reply(f"{random.choice(PRAISE)} {face}{self.cur_turn['partner']}", "correct")]
+        return [self._state(), _reply(f"{random.choice(PRAISE)} {face}{self.cur_turn['partner']}", "correct", face=show)]
 
     async def on_sign(self, result: RecognitionResult) -> list:
         self.attempts += 1

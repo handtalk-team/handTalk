@@ -104,10 +104,13 @@ def events(text: str, gloss: Sequence[str],
     if gk == "neg":
         i = next(i for i, g in enumerate(gloss) if _base(g) in NEG_WORDS)
         out.append({"kind": "neg", "start": round(max(0.0, spans[i][0] - 0.05), 3), "end": 0.95, "w": 1.0})
-    elif gk == "wh":
-        out.append({"kind": "wh", "start": 0.4, "end": 0.97, "w": 1.0})
-    elif gk == "yn":
-        out.append({"kind": "yn", "start": 0.5, "end": 0.97, "w": 1.0})
+    elif gk == "wh":   # 의문사가 나오는 단어 조금 앞부터 문장 끝까지
+        i = max(i for i, g in enumerate(gloss) if _base(g) in WH_WORDS)
+        i = min(i, n - 2) if n > 2 else i
+        out.append({"kind": "wh", "start": round(max(0.0, spans[i][0] - 0.06), 3), "end": 0.97, "w": 1.0})
+    elif gk == "yn":   # 예/아니오 질문은 마지막 두 단어에 걸쳐 (끝에서 눈썹을 올린다)
+        i = max(0, n - 2)
+        out.append({"kind": "yn", "start": round(max(0.0, spans[i][0] - 0.04), 3), "end": 0.97, "w": 1.0})
     return out or None
 
 

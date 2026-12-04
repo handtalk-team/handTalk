@@ -93,6 +93,8 @@ class LLMResponse(BaseModel):
     kind: Literal["prompt", "correct", "feedback", "reply", "hint"] = "prompt"
     # 튜터가 수어로 표현하는 글로스 순서 (아바타 클립과 자막에 사용)
     gloss: List[str] = []
+    # 선생님이 이 말을 하며 지어 보일 표정 (face-rig.js EXPRESSIONS 이름). 표정 교정 때 올바른 표정을 보여 준다
+    face: Optional[str] = None
 
 
 class LessonTarget(BaseModel):

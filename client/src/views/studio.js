@@ -14,6 +14,7 @@ export function render(root, { mode = 'word', id = '' }) {
   const offs = [];
   let camera = null;
   let avatar = null;
+  let faceTimer = 0;
   let camOff = null;
 
   root.classList.add('fill');
@@ -156,6 +157,12 @@ export function render(root, { mode = 'word', id = '' }) {
       clear(glossRow).append(...(msg.gloss || []).map((g, i) => h('span.gloss', { dataset: { clip: msg.avatar_commands?.[i]?.clip || '' } }, g)));
       const clips = (msg.avatar_commands || []).map((c) => c.clip);
       if (avatar) avatar.play(clips); else pendingClips = clips;
+      // 표정 교정: 선생님이 올바른 표정을 잠깐 지어 보인다
+      if (msg.face && avatar?.showExpression) {
+        avatar.showExpression(msg.face);
+        clearTimeout(faceTimer);
+        faceTimer = setTimeout(() => avatar?.showExpression?.(null), 3000);
+      }
     }));
     offs.push(on('transcript', (e) => {
       if (e.who === 'tutor') { thinking?.remove(); thinking = null; }
