@@ -129,8 +129,60 @@ def build_lexicon(folder: str, out: str) -> None:
     print(f"{len(names)} words, {len(gl)} handshape segments -> {out}")
 
 
+def add_sentence_words(sent_folder: str, lexicon: str, out: str, vocab_json: str, per_word: int = 40) -> None:
+    """단어 영상이 없는(문장에만 나오는) 글로스의 손 모양을 문장 영상에서 모아 사전에 더한다.
+    여러 수어자의 그 글로스 구간에서 손을 든 프레임의 손가락 방향 중앙값 하나 (구간 하나, t 0~1)."""
+    z = np.load(lexicon)
+    names = [str(n) for n in z["glosses"]]
+    gl, hand, t0, t1 = list(z["gloss"]), list(z["hand"]), list(z["t0"]), list(z["t1"])
+    dirs = list(z["dirs"].astype(np.float32))
+    with open(vocab_json, encoding="utf-8") as f:
+        vocab = set(json.load(f)["vocab"])
+    need = vocab - set(names)
+    frames = {g: {0: [], 1: []} for g in need}
+    count = {g: 0 for g in need}
+    for p in sorted(glob.glob(os.path.join(sent_folder, "*.npz"))):
+        try:
+            zz = np.load(p)
+            items = [g for g in json.loads(str(zz["glosses"])) if g["gloss"] in need and count[g["gloss"]] < per_word]
+            if not items:
+                continue
+            J = [str(j) for j in zz["joints"]]
+            fr = zz["frames"].astype(np.float64)
+            fps = float(zz["fps"])
+        except Exception:
+            continue
+        nose = fr[:, J.index("nose")]
+        for it in items:
+            a, b = int(it["start"] * fps), int(np.ceil(it["end"] * fps)) + 1
+            count[it["gloss"]] += 1
+            for hi, h in enumerate(HANDS):
+                H = fr[a:b, [J.index(f"{h}_{i}") for i in range(21)]]
+                ok = (np.abs(H).sum((1, 2)) > 0) & (H[:, 9, 2] - nose[a:b, 2] > -1.0)
+                if ok.sum() >= 2:
+                    frames[it["gloss"]][hi].append(np.stack([finger_dirs(x) for x in H[ok]]))
+    added = 0
+    for g in sorted(need):
+        n = max(1, count[g])
+        for hi in (0, 1):
+            occ = frames[g][hi]
+            if len(occ) < max(2, 0.5 * n):   # 그 손을 드는 경우가 절반 이상일 때만
+                continue
+            d = np.median(np.concatenate(occ), 0)
+            d /= np.linalg.norm(d, axis=-1, keepdims=True) + 1e-9
+            if g not in names:
+                names.append(g)
+                added += 1
+            gl.append(names.index(g)); hand.append(hi); t0.append(0.0); t1.append(1.0); dirs.append(d)
+    np.savez_compressed(out, glosses=np.array(names), gloss=np.array(gl, np.int32), hand=np.array(hand, np.int8),
+                        t0=np.array(t0, np.float32), t1=np.array(t1, np.float32), dirs=np.array(dirs, np.float16))
+    print(f"+{added} sentence-only words ({len(need)} missing) -> {len(names)} words, {len(gl)} segments -> {out}")
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--lexicon":
+    if sys.argv[1] == "--sentences":
+        add_sentence_words(*sys.argv[2:6])
+    elif sys.argv[1] == "--lexicon":
         build_lexicon(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else r"C:\handtalk\models\handshape_lexicon.npz")
     else:
         main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else r"C:\handtalk\models\handshapes.json")
