@@ -28,7 +28,7 @@ for f in ["hands.js", "hands.binarypb", "hand_landmark_full.tflite", "hand_landm
 
 # 표정 인식 (MediaPipe Face Landmarker, client/src/core/face.js)
 TASKS = "npm/@mediapipe/tasks-vision@0.10.14"
-FILES["mediapipe/tasks/vision_bundle.mjs"] = f"{CDN}/{TASKS}/vision_bundle.mjs"
+FILES["mediapipe/tasks/vision_bundle.cjs"] = f"{CDN}/{TASKS}/vision_bundle.cjs"   # 표정 워커가 읽는 판
 for f in ["vision_wasm_internal.js", "vision_wasm_internal.wasm", "vision_wasm_nosimd_internal.js", "vision_wasm_nosimd_internal.wasm"]:
     FILES[f"mediapipe/tasks/wasm/{f}"] = f"{CDN}/{TASKS}/wasm/{f}"
 FILES["mediapipe/tasks/face_landmarker.task"] = (

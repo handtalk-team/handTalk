@@ -9,9 +9,6 @@
  * 손 인식보다 덜 자주(초당 약 10번) 돌려 내장 그래픽 부담을 줄인다.
  */
 
-const BASE = 'vendor/mediapipe/tasks';
-const MODEL = `${BASE}/face_landmarker.task`;
-
 const BROW_RAISE_ON = 0.18;    // 기준선보다 이만큼 높으면 눈썹 올림
 const BROW_FURROW_ON = 0.16;
 const NOD_DEG = 7;             // 1.5초 안에 위아래로 이만큼 오가면 끄덕임
@@ -19,46 +16,67 @@ const SHAKE_DEG = 9;
 const TILT_DEG = 12;
 const WINDOW_MS = 1500;
 
-let shared = null;   // 모델은 한 번만 불러와 화면끼리 같이 쓴다
+// 모델은 워커 하나에서 한 번만 불러와 화면끼리 같이 쓴다.
+// 같은 페이지에서 돌리면 MediaPipe Hands 와 전역 WASM 모듈이 충돌해 손 인식이 멈춘다.
+let worker = null;
+let ready = null;
+const listeners = new Set();
+
+function startWorker() {
+  if (!ready) {
+    ready = new Promise((resolve) => {
+      try {
+        worker = new Worker(new URL('./face-worker.js', import.meta.url));
+      } catch (e) {
+        console.warn('[face] 표정 인식 워커를 만들 수 없어요', e);
+        resolve(false);
+        return;
+      }
+      worker.onmessage = (e) => {
+        const m = e.data;
+        if (m.type === 'ready') resolve(true);
+        else if (m.type === 'error') { console.warn('[face] 표정 인식을 쓸 수 없어요', m.message); resolve(false); }
+        else if (m.type === 'result') listeners.forEach((fn) => fn(m));
+      };
+      worker.onerror = (e) => { console.warn('[face] 워커 오류', e.message); resolve(false); };
+      worker.postMessage({ type: 'init' });
+    });
+  }
+  return ready;
+}
 
 export class FaceTracker {
-  #lm = null; #lastTs = 0; #hist = [];
+  #ok = false; #busy = false; #lastTs = 0; #hist = [];
   #base = null;               // 평소 표정·자세 기준선
+  #onResult = (m) => this.#update(m);
   state = null;               // 마지막 결과
 
-  /** 처음 한 번 모델을 불러온다. 실패하면 null (표정 없이 손 인식만 계속) */
-  load() {
-    if (!shared) {
-      shared = (async () => {
-        try {
-          const { FilesetResolver, FaceLandmarker } = await import(`../../${BASE}/vision_bundle.mjs`);
-          const files = await FilesetResolver.forVisionTasks(`${BASE}/wasm`);
-          const opts = (delegate) => ({
-            baseOptions: { modelAssetPath: MODEL, delegate },
-            runningMode: 'VIDEO', numFaces: 1,
-            outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true,
-          });
-          try { return await FaceLandmarker.createFromOptions(files, opts('GPU')); }
-          catch { return await FaceLandmarker.createFromOptions(files, opts('CPU')); }
-        } catch (e) {
-          console.warn('[face] 표정 인식을 쓸 수 없어요', e);
-          return null;
-        }
-      })();
-    }
-    return shared.then((lm) => { this.#lm = lm; return lm; });
+  /** 처음 한 번 모델을 불러온다 (손 인식과 별개 워커). 실패하면 false — 표정 없이 손 인식만 계속 */
+  async load() {
+    this.#ok = await startWorker();
+    if (this.#ok) listeners.add(this.#onResult);
+    return this.#ok;
   }
 
-  /** 영상 한 장. 너무 자주 부르면 건너뛴다. 새 결과가 있으면 state 를 바꿔 돌려준다 */
+  /** 영상 한 장을 워커로 보낸다 (초당 약 10번, 앞 결과가 오기 전엔 건너뜀). 마지막 state 를 돌려준다 */
   detect(video, nowMs = performance.now()) {
-    if (!this.#lm || nowMs - this.#lastTs < 90 || !video.videoWidth) return this.state;
+    if (!this.#ok || this.#busy || nowMs - this.#lastTs < 90 || !video.videoWidth) return this.state;
     this.#lastTs = nowMs;
-    let res;
-    try { res = this.#lm.detectForVideo(video, nowMs); } catch { return this.state; }
-    const bs = res.faceBlendshapes?.[0]?.categories;
-    const mat = res.facialTransformationMatrixes?.[0]?.data;
-    if (!bs || !mat) { this.state = null; this.#hist = []; return null; }
-    const s = Object.fromEntries(bs.map((c) => [c.categoryName, c.score]));
+    this.#busy = true;
+    createImageBitmap(video).then((bitmap) => {
+      worker.postMessage({ type: 'frame', bitmap, ts: nowMs }, [bitmap]);
+    }).catch(() => { this.#busy = false; });
+    return this.state;
+  }
+
+  close() { listeners.delete(this.#onResult); this.#ok = false; }
+
+  #update(m) {
+    this.#busy = false;
+    const nowMs = m.ts;
+    if (!m.face) { this.state = null; this.#hist = []; return; }
+    const s = m.face.scores;
+    const mat = m.face.mat;
     const raw = {
       brow: ((s.browInnerUp || 0) + ((s.browOuterUpLeft || 0) + (s.browOuterUpRight || 0)) / 2) / 2,
       furrow: ((s.browDownLeft || 0) + (s.browDownRight || 0)) / 2,
@@ -99,7 +117,6 @@ export class FaceTracker {
     };
     st.label = faceLabel(st);
     this.state = st;
-    return st;
   }
 
 }

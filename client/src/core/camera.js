@@ -47,7 +47,7 @@ export class CameraCapture {
     this.#hands = new Hands({ locateFile: (f) => `vendor/mediapipe/hands/${f}` });
     this.#hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.3, minTrackingConfidence: 0.3 });
     this.#hands.onResults((r) => this.#onResults(r));
-    this.face.load();   // 기다리지 않음: 준비되면 그때부터 표정도 읽는다
+    this.face.load();   // 별도 워커에서 (손 인식과 충돌하지 않게). 기다리지 않음
     this.#mpCamera = new Camera(this.#video, {
       onFrame: async () => {
         if (!this.#hands) return;
