@@ -198,8 +198,7 @@ class WordTutor(BaseTutor):
 
 def _face_comment(text: str, gloss: List[str], nms: Optional[str]) -> str:
     """목표 문장에 필요한 표정(비수지 신호)과 사용자가 지은 표정을 비교한 한마디"""
-    from app.services.avatar.motion_synth import non_manual
-    want = (non_manual(text, gloss) or {}).get("kind")
+    want = expression.grammar_of(text, gloss)
     tips = {"neg": "부정 문장은 고개를 저어 주세요", "wh": "의문사 질문은 눈썹을 모아 찡그려 주세요",
             "yn": "예/아니오 질문은 끝에 눈썹을 올려 주세요"}
     if want and nms == want:
