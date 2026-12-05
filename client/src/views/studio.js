@@ -9,6 +9,9 @@ import { CameraCapture } from '../core/camera.js';
 import * as session from '../core/session.js';
 import { createAvatarStage } from '../components/avatar-stage.js';
 
+// 선생님 거울 모드: 따라 하기 쉽게 기본으로 켠다 (선생님의 왼손이 내 왼손 쪽에 보임). 끄면 설정에 false 로 남는다
+const mirrorOn = () => loadSettings().mirrorTutor !== false;
+
 export function render(root, { mode = 'word', id = '' }) {
   const title = courseTitle(mode, id);
   const offs = [];
@@ -102,7 +105,7 @@ export function render(root, { mode = 'word', id = '' }) {
       mirrorBtn.textContent = on ? '거울 모드 켬' : '거울 모드';
     };
     const mirrorBtn = h('button.chip.chip-btn', { title: '선생님을 좌우로 뒤집어 거울처럼 보기', onclick: () => {
-      const on = !loadSettings().mirrorTutor;
+      const on = !mirrorOn();
       saveSettings({ mirrorTutor: on });
       applyMirror(on);
     } }, '거울 모드');
@@ -131,7 +134,7 @@ export function render(root, { mode = 'word', id = '' }) {
         h('div.signal', h('div.meter', h('span', '손 인식 신뢰도'), h('div.progress', confBar)))),
       h('aside.side', target, transcript, compose)));
 
-    applyMirror(!!loadSettings().mirrorTutor);
+    applyMirror(mirrorOn());
     createAvatarStage(stage, {
       onClip: (clip) => glossRow.querySelectorAll('.gloss').forEach((g) => g.toggleAttribute('data-active', g.dataset.clip === clip && !!clip)),
     }).then((a) => {
