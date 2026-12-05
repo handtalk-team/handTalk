@@ -58,6 +58,7 @@ from app.services.tutor.tutors import BaseTutor, make_tutor
 from app.services.recognition.engine import HybridRecognitionEngine
 from app.services.recognition.sentence import SentenceRecognizer
 from app.services.recognition.nms import LABELS as NMS_LABELS, NmsTracker
+from app.services.recognition.personal import PersonalRecognizer
 from app.services.recognition.glove import (
     AutoGloveHub,
     AutoGloveSensor,
@@ -68,6 +69,7 @@ from app.services.recognition.vision import ClientVisionCapture, WebcamVisionCap
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+_personal = PersonalRecognizer()   # 사용자가 녹화한 단어로 만든 맞춤 인식기
 
 LATENCY_WARN_MS = 400   # warn if a single frame takes > 400 ms end-to-end
 
@@ -450,6 +452,14 @@ class SessionHandler:
         words = [w for w in (self._tutor.lesson_words() or []) if w in VOCAB_INDEX]
         if probs is None or exp not in VOCAB_INDEX or len(words) < 2:
             return exp in result.candidates[:settings.TARGET_TOPK], "수업 단어 없음, 상위 후보로 판정"
+        # 사용자가 미리 녹화해 둔 단어가 있으면 그 녹화와 비교한 결과를 먼저 본다 (personal.py)
+        mine = _personal.predict(getattr(self._engine, "_last_window", None), words)
+        if mine is not None:
+            best, share = mine
+            if best == exp and share >= 0.5:
+                return True, f"맞춤 인식: 내 녹화 중 '{best}' 와 가장 가까움 ({share:.0%}) -> 통과"
+            if best != exp and share >= 0.67:
+                return False, f"맞춤 인식: 내 녹화 중 '{best}' 와 가장 가까움 ({share:.0%})"
         ranked = sorted(words, key=lambda w: probs[VOCAB_INDEX[w]], reverse=True)
         p1, p2 = probs[VOCAB_INDEX[ranked[0]]], probs[VOCAB_INDEX[ranked[1]]]
         ratio = float(p1 / max(p2, 1e-12))
