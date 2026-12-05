@@ -315,10 +315,7 @@ class SessionHandler:
                     for out in await self._tutor.on_sentence(gloss, nms=nms):
                         await self._send(out)
 
-        # 연습 중인 목표 단어 판정. 웹캠 입력은 학습 데이터와 달라 1등이 자주 빗나가므로 후보 안에서 찾되,
-        # 2947 단어 중 상위 10개만 보면 손을 아무렇게나 움직여도 가끔 통과한다 (실측: 하지 않은 '죄송'이 4등 0.04 로 통과).
-        # 그래서 (1) 목표가 상위 TARGET_TOPK 안이고 (2) 확률이 TARGET_MIN_PROB 이상이며
-        # (3) 이번 수업 단어들끼리 비교해도 목표가 가장 높을 때만 맞힌 것으로 본다.
+        # 연습 중인 목표 단어 판정: 이번 수업 단어들끼리 비교한다 (_target_accept 참고)
         if result and self._tutor and not result.is_partial:
             exp = self._tutor.expected_gloss()
             if exp and exp != result.text:
@@ -442,20 +439,25 @@ class SessionHandler:
             logger.warning("DB session close failed: %s", e)
 
     def _target_accept(self, exp: str, result) -> tuple:
+        """
+        목표 단어를 이번 수업 단어들끼리만 비교해 판정한다 (닫힌 집합).
+        웹캠 입력은 학습 데이터와 달라 2,947 단어 전체 확률은 거의 0 으로 퍼지지만, 수업 단어끼리의 순서는 꽤 맞는다.
+        성현 님 연습 기록 24회로 실측: 전체 상위 10개 + 확률 0.03 규칙은 12% 통과, 수업 단어 중 1등 + 2등보다 1.5배 규칙은 50% 통과
+        ('싫다' 15회 중 7회). 손을 아무렇게나 움직인 경우를 줄이려고 2등과 차이가 나야 통과시킨다.
+        """
         from app.services.recognition.engine import VOCAB_INDEX
         probs = getattr(self._engine, "last_probs", None)
-        if probs is None or exp not in VOCAB_INDEX:
-            return exp in result.candidates[:settings.TARGET_TOPK], "확률 없음, 상위 후보로 판정"
-        if exp not in result.candidates[:settings.TARGET_TOPK]:
-            return False, "상위 후보에 없음"
-        p_exp = float(probs[VOCAB_INDEX[exp]])
-        if p_exp < settings.TARGET_MIN_PROB:
-            return False, f"확률 {p_exp:.3f} < {settings.TARGET_MIN_PROB}"
         words = [w for w in (self._tutor.lesson_words() or []) if w in VOCAB_INDEX]
-        best = max(words, key=lambda w: probs[VOCAB_INDEX[w]]) if words else exp
-        if best != exp:
-            return False, f"수업 단어 중 '{best}' 가 더 높음"
-        return True, f"확률 {p_exp:.3f}, 수업 단어 중 1등 -> 통과"
+        if probs is None or exp not in VOCAB_INDEX or len(words) < 2:
+            return exp in result.candidates[:settings.TARGET_TOPK], "수업 단어 없음, 상위 후보로 판정"
+        ranked = sorted(words, key=lambda w: probs[VOCAB_INDEX[w]], reverse=True)
+        p1, p2 = probs[VOCAB_INDEX[ranked[0]]], probs[VOCAB_INDEX[ranked[1]]]
+        ratio = float(p1 / max(p2, 1e-12))
+        if ranked[0] != exp:
+            return False, f"수업 단어 중 '{ranked[0]}' 가 1등"
+        if ratio < settings.TARGET_DECK_MARGIN:
+            return False, f"2등 '{ranked[1]}' 과 차이 {ratio:.1f}배 < {settings.TARGET_DECK_MARGIN}"
+        return True, f"수업 단어 중 1등, 2등보다 {ratio:.1f}배 -> 통과"
 
     def _save_practice_window(self, expected: str, got: str) -> None:
         """(조정용) 연습 때 분류한 구간을 목표 단어와 함께 저장 — 인식 개선을 실제 웹캠 자료로 재 보려고"""

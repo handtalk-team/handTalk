@@ -41,8 +41,8 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = "ollama"
     # 연습 목표 단어가 인식 후보 몇 등 안에 들면 맞힌 것으로 볼지
     TARGET_TOPK: int = 10
-    # 목표 단어 확률이 이보다 낮으면 상위 후보 안이어도 통과시키지 않는다
-    TARGET_MIN_PROB: float = 0.03
+    # 단어 연습 판정: 수업 단어 중 목표가 1등이고 2등보다 이 배수 이상 높으면 통과
+    TARGET_DECK_MARGIN: float = 1.5
     # 연습 때 분류한 구간을 ml/practice_windows 에 저장 (인식 조정용)
     SAVE_PRACTICE_WINDOWS: bool = False
     # 프리토킹: 이보다 확신이 낮은 인식은 말로 보지 않는다 (손을 그냥 움직일 때 엉뚱한 단어로 답하는 것 방지)
