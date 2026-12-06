@@ -37,6 +37,11 @@ export function render(root) {
   const words = h('input.input', { value: '감사 죄송 괜찮다 좋다 싫다' });
   const reps = h('input.input', { type: 'number', min: 1, max: 20, value: 6, style: { width: '80px' } });
   const cue = h('div', { style: { fontSize: 'var(--fs-xl)', fontWeight: 700, minHeight: '1.5em', textAlign: 'center' } });
+  const how = h('div', { style: { fontSize: 'var(--fs-l)', textAlign: 'center', minHeight: '1.5em', color: 'var(--fg-2)' } });
+  const describe = async (w) => {
+    try { return (await (await fetch(`/api/v1/curriculum/describe?word=${encodeURIComponent(w)}`)).json()).description || ''; }
+    catch { return ''; }
+  };
   const guidedBtn = h('button.btn.btn-primary', { onclick: () => guided() }, '내 손 등록 시작');
   let stop = false;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -49,6 +54,9 @@ export function render(root) {
     guidedBtn.disabled = true; stop = false;
     try {
       for (const w of list) {
+        // 단어가 바뀔 때마다 동작 설명을 먼저 보여 주고 읽을 시간을 준다
+        how.textContent = (await describe(w)) || '단어 연습에서 선생님 시범을 보고 같은 동작을 해 주세요.';
+        for (let c = 6; c > 0 && !stop; c--) { cue.textContent = `다음 단어: ${w} · 설명을 읽어 보세요 ${c}`; await sleep(1000); }
         for (let i = 1; i <= n && !stop; i++) {
           for (let c = 3; c > 0; c--) { cue.textContent = `${w} (${i}/${n}) · 손 내리고 준비 ${c}`; await sleep(800); }
           cue.textContent = `${w} — 지금 하세요!`;
@@ -57,6 +65,7 @@ export function render(root) {
           await sleep(2300);
         }
       }
+      how.textContent = '';
       cue.textContent = stop ? '중단했어요' : '등록 끝! 이제 단어 연습에서 내 동작과 비교해 판정해요.';
     } finally { guidedBtn.disabled = false; }
   }
@@ -80,7 +89,7 @@ export function render(root) {
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
         h('label', '단어'), words, h('label', '횟수'), reps, guidedBtn,
         h('button.btn', { onclick: () => { stop = true; } }, '그만')),
-      cue)));
+      cue, how)));
 
   session.attachCamera(camera);
   camera.start().catch((e) => toast(`카메라를 켤 수 없어요: ${e.message}`, 'error'));
