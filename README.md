@@ -17,6 +17,18 @@ handTalk는 **병원 환경에서 청각장애인과 의료진 사이의 소통�
 
 ---
 
+## 시연 실행에 필요한 파일 (이 저장소에는 없음)
+
+이 공개 저장소에는 **코드만** 있습니다. 아래 파일은 AI Hub 데이터로 학습했거나 메타휴먼에서 나온 것이라 라이선스상 공개 저장소에 올리지 않습니다.
+
+- `server/ml/models/` — 단어 인식(`sign_recognizer.onnx`, `labels.txt`), 문장 인식(`sentence_recognizer.onnx`, `glosses.json`), 수어 동작 생성(`sign_motion/`), 손 모양(`handshapes.json`, `handshape_lexicon.npz`), 쉬는 손 모양(`rest_pose.json`), 문장 예시(`ksl_sentences.json`)
+- `client/assets/avatar/` — 웹 메타휴먼(GLB), 기준 포즈, 몸 충돌 높이맵(`body_grid.json`), `client/assets/lexicon.json`
+- `client/vendor/` — 오프라인용 공개 라이브러리 (`python client/tools/fetch_vendor.py` 로 받을 수 있음)
+
+팀원은 **비공개 저장소 `Xekaion/handtalk`**(접근 권한 요청)의 `main` 을 받아 `start_demo.bat` 을 실행하면 위 파일까지 모두 갖춘 상태로 돌아갑니다. 학습 노트북 보조 스크립트는 `ml/tools/training_laptop/` 에 있습니다.
+
+---
+
 ## 아키텍처
 
 ```
