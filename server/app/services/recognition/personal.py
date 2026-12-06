@@ -5,7 +5,7 @@
 AI Hub 로 학습한 단어 모델은 웹캠 손 좌표와 학습 좌표(OpenPose 3D)가 달라, 같은 사람이라도 비슷한 단어를 자주 헷갈린다.
 사용자가 '데이터 수집' 화면에서 단어마다 몇 번 녹화해 두면(ml/data/<단어>/*.npy), 이번 동작과 가장 가까운 녹화를 찾아
 그 단어로 본다. 연습 단어처럼 후보가 몇 개뿐일 때 특히 잘 맞는다
-(성현 님 웹캠 연습 기록 48회로 하나씩 빼고 시험: 81%. 모델만 쓸 때 수업 단어 중 1등 58%).
+(성현 님 '내 손 등록' 녹화 46회로 하나씩 빼고 시험: 91%. 모델만 쓸 때 수업 단어 중 1등 70%).
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join("ml", "data")
 MIN_PER_WORD = 3      # 단어마다 이만큼은 녹화가 있어야 그 단어를 맞춤 인식에 쓴다
-K = 3
+# 가장 가까운 녹화 1개로 판정. '내 손 등록' 녹화 46개 leave-one-out: k=1 91%, k=3 85%, k=5 78%
+K = 1
 
 
 def embed(window: np.ndarray) -> np.ndarray:
@@ -50,6 +51,14 @@ class PersonalRecognizer:
         if sig == self._sig:
             return
         self._sig = sig
+        # '내 손 등록'으로 녹화한 것(sample_*)을 쓰고, 그게 모자란 단어만 연습 기록(practice_*)까지 쓴다
+        clean: Dict[str, int] = {}
+        for f in files:
+            if os.path.basename(f).startswith("sample_"):
+                w = os.path.basename(os.path.dirname(f))
+                clean[w] = clean.get(w, 0) + 1
+        files = [f for f in files if os.path.basename(f).startswith("sample_")
+                 or clean.get(os.path.basename(os.path.dirname(f)), 0) < MIN_PER_WORD]
         X, y = [], []
         for f in files:
             try:
