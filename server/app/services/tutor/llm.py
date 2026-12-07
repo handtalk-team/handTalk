@@ -137,4 +137,6 @@ def find_claude_code() -> Optional[str]:
     local = os.environ.get("LOCALAPPDATA", "")
     cands += glob.glob(os.path.join(local, "Packages", "Claude_*", "LocalCache", "Roaming", "Claude",
                                     "claude-code", "*", "*", "claude.exe"))
+    # 2026-12 이후 Claude 앱은 LOCALAPPDATA\Claude-Data\claude_<id>\claude-code\<버전>\<해시>\claude.exe 에 둔다
+    cands += glob.glob(os.path.join(local, "Claude-Data", "claude_*", "claude-code", "*", "*", "claude.exe"))
     return max(cands, key=os.path.getmtime) if cands else None
