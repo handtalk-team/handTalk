@@ -344,12 +344,15 @@ const HAND_LINKS = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 
 
 /** 수업 중 저장한 2초 손 좌표(화면 기준 0~1)를 거울처럼 뒤집어 반복 재생 */
 function replay(cv, rep) {
-  const frames = rep?.frames || [];
+  // 손이 하나도 안 잡힌 프레임은 빼야 빈 화면이 깜빡이지 않는다
+  const frames = (rep?.frames || []).filter(([r, l]) => r || l);
   const ctx = cv.getContext('2d');
   if (!frames.length) { ctx.fillStyle = '#888'; ctx.fillText('기록 없음', 60, 70); return; }
-  let i = 0;
+  let i = 0, attached = false, waits = 0;
   const draw = () => {
-    if (!cv.isConnected && i > 0) return;
+    // 캔버스는 결과창이 DOM 에 붙기 전에 만들어지므로, 붙을 때까지 기다렸다가 떨어지면 멈춘다
+    if (cv.isConnected) attached = true;
+    else if (attached || ++waits > 300) return;
     ctx.clearRect(0, 0, cv.width, cv.height);
     const [r, l] = frames[i % frames.length];
     [[r, '#2a9d8f'], [l, '#e76f51']].forEach(([pts, col]) => {
