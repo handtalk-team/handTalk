@@ -54,6 +54,7 @@ from app.models.schemas.ws_messages import (
 )
 from app.services.feedback.engine import FeedbackEngine
 from app.services.tutor.llm import LLMClient
+from app.services.tutor.report import SessionRecorder
 from app.services.tutor.tutors import BaseTutor, make_tutor
 from app.services.recognition.engine import HybridRecognitionEngine
 from app.services.recognition.sentence import SentenceRecognizer
@@ -130,6 +131,7 @@ class SessionHandler:
         self._recording = False
         self._glove_frame_counter = 0
         self._nms = NmsTracker()   # 표정·머리 움직임 (비수지 신호)
+        self._report = SessionRecorder()   # 수업 끝 오답노트·리플레이
         self._ws_active = True   # WebSocket 연결 동안 True, 종료 시 False
 
     # ─────────────────────── lifecycle ──────────────────────────
@@ -225,6 +227,7 @@ class SessionHandler:
 
         # 모드별 튜터 (단어 연습 / 상황별 문장 / 프리토킹)
         self._mode = msg.mode
+        self._report = SessionRecorder()
         self._llm = LLMClient()
         self._tutor = make_tutor(msg.mode, msg.scenario, self._llm, msg.words)
         self._tutor.emit = self._send_all
@@ -280,6 +283,7 @@ class SessionHandler:
             logger.warning("Bad SensorFrame: %s", e)
             return
 
+        self._report.push_frame(sensor_frame.timestamp, sensor_frame.camera, sensor_frame.camera_left)
         if sensor_frame.face is not None:
             self._nms.push(sensor_frame.face, sensor_frame.timestamp)
 
@@ -314,6 +318,10 @@ class SessionHandler:
                         logger.info("nms: %s", nms)
                     await self._send(RecognitionResult(text=text, confidence=1.0,
                                                        modality_weights=ModalityWeights(vision=1.0, glove=0.0)))
+                    if self._mode == "sentence" and getattr(self._tutor, "cur_turn", None):
+                        tgt = self._tutor.cur_turn["gloss"]
+                        hit = any(gloss[i:i + len(tgt)] == tgt for i in range(len(gloss) - len(tgt) + 1))
+                        self._report.add_attempt(" ".join(tgt), " ".join(gloss), hit, kind="sentence")
                     for out in await self._tutor.on_sentence(gloss, nms=nms):
                         await self._send(out)
 
@@ -325,6 +333,8 @@ class SessionHandler:
                 logger.info("target '%s' (1st '%s'): %s", exp, result.text, why)
                 if ok:
                     result.text = exp
+            if exp and self._mode == "word":
+                self._report.add_attempt(exp, result.text, result.text == exp)
             if exp and settings.SAVE_PRACTICE_WINDOWS:
                 self._save_practice_window(exp, result.text)
 
@@ -370,6 +380,13 @@ class SessionHandler:
 
     async def _handle_end(self) -> None:
         self._running = False
+        # 오답노트·리플레이·텍스트 피드백 (프리토킹은 정답이 없어 대화 기록만 남는다)
+        if self._mode in ("word", "sentence"):
+            try:
+                title = getattr(self._tutor, "title", None) or (getattr(self._tutor, "sc", None) or {}).get("title", "")
+                await manager.send(self._ws, self._report.build(self._mode, title))
+            except Exception:
+                logger.exception("session report failed")
         summary: SessionSummary = self._feedback.build_session_summary(
             self._session_id
         )

@@ -101,10 +101,102 @@ class LLMClient:
         except ValueError:
             return out.decode("utf-8", "replace").strip() or None
 
+    # ── 대화형(띄워 둔) Claude Code: 턴마다 프로세스를 새로 띄우는 2~3초를 없앤다 ──────────
+    # 실측(시연 노트북, haiku): 턴마다 실행 6.3~8.5초 → 띄워 둔 세션 2.5~4.6초. 지시문(단어 목록)은 처음 한 번만 보낸다.
+
+    async def warmup(self, system: str) -> None:
+        """프리토킹 시작할 때 미리 띄우고 지시문을 넣어 둔다 (첫 답도 빠르게)"""
+        if self.provider != "claude_code" or not self._cc_path:
+            return
+        try:
+            await self._chat_session(system)
+        except Exception as e:
+            logger.warning("Claude Code 미리 띄우기 실패: %s", e)
+
+    async def chat(self, system: str, user_text: str) -> Optional[str]:
+        """대화 한 턴 (띄워 둔 세션). 안 되면 None — 호출하는 쪽이 complete() 로 다시 시도한다"""
+        if self.provider != "claude_code" or not self._cc_path:
+            return None
+        try:
+            sess = await self._chat_session(system)
+            return await sess.send(f"사용자: {user_text}\n위 말에 이어 튜터의 다음 답을 <지시>대로 JSON 한 줄로만 출력하세요.")
+        except Exception as e:
+            logger.warning("Claude Code 대화 세션 실패 (%s) — 한 번 실행으로 대신함", e)
+            if getattr(self, "_cc_sess", None):
+                await self._cc_sess.close()
+            self._cc_sess = None
+            return None
+
+    async def _chat_session(self, system: str) -> "_ClaudeCodeSession":
+        sess = getattr(self, "_cc_sess", None)
+        if sess is None or not sess.alive:
+            sess = _ClaudeCodeSession(self._cc_path, settings.CLAUDE_CODE_MODEL)
+            await sess.start()
+            self._cc_sess = sess
+            await sess.send(f"<지시>\n{system}\n</지시>\n\n이 지시를 이번 대화 내내 따르세요. 지금은 '준비'라고만 답하세요.")
+        return sess
+
     async def close(self) -> None:
+        if getattr(self, "_cc_sess", None):
+            await self._cc_sess.close()
+            self._cc_sess = None
         if self._client and not isinstance(self._client, str) and hasattr(self._client, "close"):
             try:
                 await self._client.close()
+            except Exception:
+                pass
+
+
+class _ClaudeCodeSession:
+    """claude -p --input-format stream-json 으로 띄워 두고 한 줄씩 대화한다"""
+
+    def __init__(self, path: str, model: str = "") -> None:
+        self.path, self.model = path, model
+        self.proc: Optional[asyncio.subprocess.Process] = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    async def start(self) -> None:
+        args = [self.path, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--system-prompt", "당신은 한국 수어 튜터입니다. <지시>를 그대로 따르고, 정해진 형식으로만 답합니다.",
+                "--disallowedTools", "Bash,Edit,Write,Read,WebFetch,WebSearch,Glob,Grep,Task"]
+        if self.model:
+            args += ["--model", self.model]
+        self.proc = await asyncio.create_subprocess_exec(
+            *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            cwd=os.path.expanduser("~"), limit=8 * 1024 * 1024)
+
+    async def send(self, text: str) -> Optional[str]:
+        async with self._lock:
+            if not self.alive:
+                raise RuntimeError("세션이 꺼져 있음")
+            line = json.dumps({"type": "user", "message": {"role": "user", "content": text}}, ensure_ascii=False)
+            self.proc.stdin.write((line + "\n").encode("utf-8"))
+            await self.proc.stdin.drain()
+
+            async def read_result():
+                while True:
+                    raw = await self.proc.stdout.readline()
+                    if not raw:
+                        raise RuntimeError("세션이 끝남")
+                    try:
+                        m = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if m.get("type") == "result":
+                        if m.get("is_error"):
+                            raise RuntimeError(str(m.get("result"))[:200])
+                        return str(m.get("result", "")).strip() or None
+            return await asyncio.wait_for(read_result(), timeout=settings.CLAUDE_CODE_TIMEOUT)
+
+    async def close(self) -> None:
+        if self.alive:
+            try:
+                self.proc.stdin.close()
+                self.proc.kill()
             except Exception:
                 pass
 

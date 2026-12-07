@@ -226,6 +226,15 @@ export function render(root, { mode = 'word', id = '' }) {
     offs.push(() => document.removeEventListener('keydown', keys));
   }
 
+  // 오답노트의 '선생님 동작 보기': 아바타가 그 단어(문장)를 다시 수어한다
+  function playTeacher(gloss, text) {
+    fetch('/api/v1/avatar/say', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gloss, text }) })
+      .catch(() => toast('선생님 동작을 불러오지 못했어요.', 'error'));
+    // 결과 창을 잠깐 흐리게 해서 뒤의 선생님이 보이게
+    const ov = root.querySelector('.result-overlay');
+    if (ov) { ov.style.transition = 'opacity .3s'; ov.style.opacity = '0.12'; setTimeout(() => { ov.style.opacity = ''; }, 5000); }
+  }
+
   function finish() {
     session.endSession();
     camera?.stop();
@@ -238,6 +247,10 @@ export function render(root, { mode = 'word', id = '' }) {
     const attempts = l?.attempts ?? 0;
     const secs = Math.round((Date.now() - (s?.startedAt || Date.now())) / 1000);
     const pct = attempts ? Math.round((correct / attempts) * 100) : 0;
+    // 오답노트 · 내 동작 리플레이 · 텍스트 피드백 (서버 session_report, 수업 끝에 도착)
+    const reportBox = h('div.report', h('p.muted', '오답노트를 만드는 중…'));
+    if (s?.report) renderReport(reportBox, s.report, playTeacher);
+    offs.push(on('report', (r) => renderReport(reportBox, r, playTeacher)));
     root.querySelector('.studio')?.append(h('div.result-overlay', h('div.card.result-card',
       h('div.eyebrow', '수업 결과'),
       h('h2', title),
@@ -245,6 +258,7 @@ export function render(root, { mode = 'word', id = '' }) {
       h('p.muted', mode === 'free_talk' ? `선생님과 ${correct}번 주고받았어요 · ${Math.max(1, Math.round(secs / 60))}분`
         : `${attempts}번 시도 중 ${correct}번 정답 · ${Math.max(1, Math.round(secs / 60))}분`),
       s?.learned?.size ? h('div.gloss-row', [...s.learned].map((g) => h('span.gloss', { dataset: { done: '' } }, g))) : null,
+      mode !== 'free_talk' ? reportBox : null,
       h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' } },
         h('button.btn.btn-primary', { onclick: () => { avatar?.destroy(); avatar = null; showGate(); } }, '다시 하기'),
         h('a.btn', { href: `#/learn/${mode}` }, '다른 과정'),
@@ -304,4 +318,49 @@ function renderTarget(el, l, mode, showFace = () => {}) {
     if (t.face && mode !== 'free_talk') el.append(faceNote(t, showFace));
   }
   if (l.done) el.append(h('span.chip.chip-ok', '이 과정을 모두 마쳤어요'));
+}
+
+
+/** 수업 결과 리포트: 전체 피드백 + 단어별 오답노트 (내 손 동작 리플레이, 바른 동작 설명, 선생님 동작 보기) */
+function renderReport(box, r, playTeacher) {
+  clear(box);
+  box.append(h('div.eyebrow', { style: { marginTop: '12px' } }, '오답노트'), h('p', { style: { textAlign: 'left', fontSize: '14px' } }, r.feedback));
+  for (const it of r.items || []) {
+    const cv = h('canvas', { width: 180, height: 135, style: { background: 'var(--surface-sunken)', borderRadius: '8px', flex: 'none' } });
+    replay(cv, it.replay);
+    box.append(h('div.report-item', { style: { display: 'flex', gap: '12px', alignItems: 'flex-start', textAlign: 'left', padding: '10px 0', borderTop: '1px solid var(--line)' } },
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'center' } }, cv, h('small.muted', '내 동작 다시 보기')),
+      h('div', { style: { flex: 1, minWidth: 0 } },
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+          h('b', { style: { fontSize: '16px' } }, it.target),
+          h(`span.chip${it.passed ? '.chip-ok' : ''}`, it.passed ? (it.wrong ? `${it.attempts}번 만에 통과` : '한 번에 통과') : `${it.attempts}번 시도 · 미통과`)),
+        h('p', { style: { fontSize: '13px', margin: '6px 0' } }, it.tip),
+        h('button.btn.btn-sm', { onclick: () => playTeacher(it.gloss, it.target) }, '선생님 동작 보기'))));
+  }
+}
+
+const HAND_LINKS = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
+
+/** 수업 중 저장한 2초 손 좌표(화면 기준 0~1)를 거울처럼 뒤집어 반복 재생 */
+function replay(cv, rep) {
+  const frames = rep?.frames || [];
+  const ctx = cv.getContext('2d');
+  if (!frames.length) { ctx.fillStyle = '#888'; ctx.fillText('기록 없음', 60, 70); return; }
+  let i = 0;
+  const draw = () => {
+    if (!cv.isConnected && i > 0) return;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    const [r, l] = frames[i % frames.length];
+    [[r, '#2a9d8f'], [l, '#e76f51']].forEach(([pts, col]) => {
+      if (!pts) return;
+      const P = pts.map(([x, y]) => [(1 - x) * cv.width, y * cv.height]);
+      ctx.strokeStyle = col; ctx.lineWidth = 2;
+      HAND_LINKS.forEach(([a, b]) => { ctx.beginPath(); ctx.moveTo(...P[a]); ctx.lineTo(...P[b]); ctx.stroke(); });
+      ctx.fillStyle = col; P.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 2, 0, 7); ctx.fill(); });
+    });
+    i += 1;
+    setTimeout(draw, 1000 / (rep.fps || 15));
+  };
+  draw();
 }

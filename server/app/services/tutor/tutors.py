@@ -359,7 +359,14 @@ class FreeTalkTutor(BaseTutor):
     async def opening(self) -> list:
         opener = self.topic["opener"]
         self.history.append({"role": "assistant", "content": opener})
+        # Claude Code 를 미리 띄워 지시문(단어 목록)을 넣어 둔다 → 첫 답도 빠르게
+        asyncio.create_task(self.llm.warmup(self._system([])))
         return [self._state(), _reply(opener, "prompt", ["좋다"])]
+
+    @staticmethod
+    def _system(recent: List[str]) -> str:
+        vocab = ", ".join(sorted(cur.sign_vocab()))
+        return FREE_TALK_SYSTEM.replace("{vocab}", vocab).replace("{grammar}", ksl.prompt_block(recent))
 
     async def on_sign(self, result: RecognitionResult) -> list:
         if not self.listening() or result.confidence < settings.FREE_TALK_WORD_MIN_CONF:
@@ -406,10 +413,13 @@ class FreeTalkTutor(BaseTutor):
         nms, self.nms = getattr(self, "nms", None), None
         content = " ".join(said) + (f" (표정: {SPOKEN[nms]})" if nms else "")
         self.history.append({"role": "user", "content": content})
+        self._t_said = time.monotonic()
         if self.emit:
-            # 답에 몇 초 걸리므로 영상 처리를 막지 않게 따로 돌리고, 그동안 '생각 중'을 띄운다
+            # 답에 몇 초 걸리므로 영상 처리를 막지 않게 따로 돌리고, 그동안 '생각 중'을 띄운다.
+            # 선생님은 곧바로 고개를 끄덕이며 '알다'(알겠어요) 수어로 먼저 반응한다 — 수어 입력 후 0.5초 안 (발표 기준: 2초 이내)
             asyncio.create_task(self._answer_later())
-            return [Utterance(gloss=said, final=True, thinking=True)]
+            logger.info("free_talk latency: 맞장구 %.2fs", time.monotonic() - self._t_said)
+            return [Utterance(gloss=said, final=True, thinking=True), _reply("네, 알겠어요. 잠깐만요.", "prompt", ["알다"])]
         return [Utterance(gloss=said, final=True)] + await self._answer()
 
     async def _answer(self) -> list:
@@ -420,6 +430,8 @@ class FreeTalkTutor(BaseTutor):
             raise
         self.history.append({"role": "assistant", "content": reply})
         self.history = self.history[-12:]
+        if getattr(self, "_t_said", None):
+            logger.info("free_talk latency: 답 %.2fs", time.monotonic() - self._t_said)
         # 선생님이 수어로 답하는 동안 + 사용자가 읽을 여유 (단어당 약 1.3초)
         self.busy_until = time.monotonic() + min(12.0, 2.0 + 1.3 * len(gloss))
         self.buffer = []
@@ -432,11 +444,11 @@ class FreeTalkTutor(BaseTutor):
             logger.exception("프리토킹 답 전송 실패")
 
     async def _ask_llm(self):
-        # 선생님이 수어로 할 수 있는 단어 전체 (3000단어 사전이 있으면 그 전체)
-        vocab = ", ".join(sorted(cur.sign_vocab()))
-        recent = [w for m in self.history[-4:] for w in m["content"].split()]
-        system = FREE_TALK_SYSTEM.replace("{vocab}", vocab).replace("{grammar}", ksl.prompt_block(recent))
-        raw = await self.llm.complete(system, self.history, max_tokens=300)
+        # 띄워 둔 Claude Code 세션에 이번 말만 보낸다 (지시문은 시작할 때 한 번). 안 되면 한 번 실행으로 전체 기록을 보낸다
+        raw = await self.llm.chat(self._system([]), self.history[-1]["content"])
+        if not raw:
+            recent = [w for m in self.history[-4:] for w in m["content"].split()]
+            raw = await self.llm.complete(self._system(recent), self.history, max_tokens=300)
         if raw:
             m = re.search(r"\{.*\}", raw, re.S)
             try:

@@ -152,6 +152,10 @@ function onMessage(msg) {
     case 'session_summary':
       emit('summary', msg);
       break;
+    case 'session_report':
+      if (s) s.report = msg;
+      emit('report', msg);
+      break;
     case 'system': {
       const m = /ID:\s*(\S+)/.exec(msg.message || '');
       if (m && s) s.serverId = m[1];
