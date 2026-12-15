@@ -61,3 +61,8 @@ server/.venv/
 client/assets/avatar/
 client/assets/lexicon.json
 client/vendor/
+
+# AI Hub 로 학습한 모델·파생 파일 (라이선스, 공개 금지)
+server/ml/models/
+server/ml/data/
+server/ml/practice_windows/
