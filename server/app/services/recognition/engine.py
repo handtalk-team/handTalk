@@ -84,6 +84,8 @@ class HybridRecognitionEngine:
         self._prev_vision: Optional[np.ndarray] = None
         self._motion_frame_count: int = 0
         self._last_window: Optional[np.ndarray] = None  # 마지막 분류에 쓰인 윈도우
+        self._last_cam_window: Optional[np.ndarray] = None
+        self._last_cam_ts: Optional[np.ndarray] = None
 
     # ─────────────────────── public API ─────────────────────────
 
@@ -151,6 +153,8 @@ class HybridRecognitionEngine:
 
     def _finalize(self, ff: FusedFrame, now: float) -> Optional[RecognitionResult]:
         self._last_window = self._fusion.get_window_array()  # 분류 전에 보존
+        # 카메라 전용 단어 인식기(camera_words.py)용: 같은 창의 손 모양 + 손 위치, 프레임 시각
+        self._last_cam_window, self._last_cam_ts = self._fusion.get_camera_window()
         result = self._infer(partial=False, ff=ff)
         self._state = _GestureState.COOLDOWN
         self._cooldown_start = now

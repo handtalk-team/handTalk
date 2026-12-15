@@ -60,6 +60,7 @@ from app.services.recognition.engine import HybridRecognitionEngine
 from app.services.recognition.sentence import SentenceRecognizer
 from app.services.recognition.nms import LABELS as NMS_LABELS, NmsTracker
 from app.services.recognition.personal import PersonalRecognizer
+from app.services.recognition.camera_words import CameraWordRecognizer
 from app.services.recognition.glove import (
     AutoGloveHub,
     AutoGloveSensor,
@@ -71,6 +72,7 @@ from app.services.recognition.vision import ClientVisionCapture, WebcamVisionCap
 logger = logging.getLogger(__name__)
 settings = get_settings()
 _personal = PersonalRecognizer()   # 사용자가 녹화한 단어로 만든 맞춤 인식기
+_camwords = CameraWordRecognizer()  # 웹캠과 같은 MediaPipe 좌표로 학습한 단어 인식기 (등록 없이)
 
 LATENCY_WARN_MS = 400   # warn if a single frame takes > 400 ms end-to-end
 
@@ -112,6 +114,7 @@ class SessionHandler:
 
         self._engine = HybridRecognitionEngine()
         self._sentence = SentenceRecognizer()
+        self._deck_guess = None
         self._feedback = FeedbackEngine()
         self._mode: str = "word"
         self._llm: Optional[LLMClient] = None
@@ -333,6 +336,9 @@ class SessionHandler:
                 logger.info("target '%s' (1st '%s'): %s", exp, result.text, why)
                 if ok:
                     result.text = exp
+                elif self._deck_guess:
+                    # 수업 단어 중 가장 비슷했던 단어를 보여 준다 (2,947 단어 전체 1등은 엉뚱한 단어가 많다)
+                    result.text = self._deck_guess
             if exp and self._mode == "word":
                 self._report.add_attempt(exp, result.text, result.text == exp)
             if exp and settings.SAVE_PRACTICE_WINDOWS:
@@ -465,8 +471,10 @@ class SessionHandler:
         ('싫다' 15회 중 7회). 손을 아무렇게나 움직인 경우를 줄이려고 2등과 차이가 나야 통과시킨다.
         """
         from app.services.recognition.engine import VOCAB_INDEX
+        self._deck_guess = None
         probs = getattr(self._engine, "last_probs", None)
-        words = [w for w in (self._tutor.lesson_words() or []) if w in VOCAB_INDEX]
+        lesson = list(self._tutor.lesson_words() or [])
+        words = [w for w in lesson if w in VOCAB_INDEX]
         if probs is None or exp not in VOCAB_INDEX or len(words) < 2:
             return exp in result.candidates[:settings.TARGET_TOPK], "수업 단어 없음, 상위 후보로 판정"
         # 사용자가 미리 녹화해 둔 단어가 있으면 그 녹화와 비교한 결과를 먼저 본다 (personal.py)
@@ -477,6 +485,19 @@ class SessionHandler:
                 return True, f"맞춤 인식: 내 녹화 중 '{best}' 와 가장 가까움 ({share:.0%}) -> 통과"
             if best != exp and share >= 0.67:
                 return False, f"맞춤 인식: 내 녹화 중 '{best}' 와 가장 가까움 ({share:.0%})"
+        # 웹캠 좌표로 학습한 카메라 단어 인식기 (camera_words.py) — 등록 없이 처음 보는 사람용
+        if exp in lesson and _camwords.covers(lesson):
+            r = _camwords.rank(getattr(self._engine, "_last_cam_window", None),
+                               getattr(self._engine, "_last_cam_ts", None), lesson)
+            if r:
+                ranked = list(r)
+                self._deck_guess = ranked[0]
+                ratio = r[ranked[0]] / max(r[ranked[1]], 1e-12)
+                if ranked[0] != exp:
+                    return False, f"카메라 인식: 수업 단어 중 '{ranked[0]}' 가 1등 ({r[ranked[0]]:.0%})"
+                if ratio < _camwords.margin:
+                    return False, f"카메라 인식: 2등 '{ranked[1]}' 과 차이 {ratio:.1f}배 < {_camwords.margin}"
+                return True, f"카메라 인식: 수업 단어 중 1등 ({r[exp]:.0%}) -> 통과"
         ranked = sorted(words, key=lambda w: probs[VOCAB_INDEX[w]], reverse=True)
         p1, p2 = probs[VOCAB_INDEX[ranked[0]]], probs[VOCAB_INDEX[ranked[1]]]
         ratio = float(p1 / max(p2, 1e-12))

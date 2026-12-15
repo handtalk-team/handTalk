@@ -46,6 +46,7 @@ VISION_DIM_PER_HAND = 63   # 21 landmarks × 3 (x, y, z)
 VISION_DIM = 126           # 양손: 63 × 2
 FLEX_DIM   = 5             # per hand
 FUSED_DIM  = VISION_DIM + FLEX_DIM * 2   # 136
+LOC_DIM    = 8                           # 손마다 화면 위치 x, y, 크기, 보임
 
 # MediaPipe hand landmark finger chains (for flex synthesis)
 _FINGER_CHAINS = [
@@ -68,6 +69,8 @@ class FusedFrame:
     vision_confidence: float
     glove_confidence: float
     glove_is_mock: bool = False
+    # 손마다 [화면 x, 화면 y, 손 크기, 보임] (camera_words.py 가 쓴다). 손목 원점 정규화로 사라지는 '손이 어디 있는지'
+    loc_features: np.ndarray = None
 
 
 
@@ -93,6 +96,7 @@ class SensorFusionModule:
     def __init__(self) -> None:
         self._window: Deque[FusedFrame] = deque(maxlen=settings.WINDOW_SIZE)
         self._last_hand = [None, None]   # 손마다 (시각, 63 좌표, 5 굽힘) — 잠깐 놓친 손을 이어 붙인다
+        self._last_loc = [None, None]    # 손마다 (시각, [x, y, 크기, 1])
 
     # ─────────────────────── public API ─────────────────────────
 
@@ -123,6 +127,8 @@ class SensorFusionModule:
             vision_confidence=v_conf,
             glove_confidence=g_conf,
             glove_is_mock=is_mock,
+            loc_features=self._loc(frame.camera, frame.camera_left, frame.timestamp,
+                                   ok=v_conf >= settings.VISION_CONFIDENCE_MIN),
         )
         self._window.append(ff)
         return ff
@@ -142,6 +148,14 @@ class SensorFusionModule:
         vel = np.zeros_like(arr)
         vel[1:] = arr[1:] - arr[:-1]
         return np.concatenate([arr, vel], axis=1)
+
+    def get_camera_window(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """(T, 144) = 손 모양 136 + 손 위치 8, 그리고 프레임 시각 (T,). 카메라 전용 단어 인식기(camera_words.py) 입력"""
+        if not self._window:
+            return None, None
+        arr = np.array([np.concatenate([f.fused_features, f.loc_features if f.loc_features is not None
+                                        else np.zeros(LOC_DIM, np.float32)]) for f in self._window], dtype=np.float32)
+        return arr, np.array([f.timestamp for f in self._window], dtype=np.float64)
 
     def get_confidence_summary(self) -> dict:
         """Average modal confidences over the last 10 frames."""
@@ -185,6 +199,21 @@ class SensorFusionModule:
                     if not np.abs(f[i * 5:(i + 1) * 5]).sum():
                         f[i * 5:(i + 1) * 5] = rest["flex"][i]
         return np.concatenate([v, f]).astype(np.float32)
+
+    def _loc(self, right: Optional[VisionData], left: Optional[VisionData], ts: float, ok: bool = True) -> np.ndarray:
+        """손마다 [x, y, 크기, 보임]: 화면 좌표 손목 위치(가운데 0, 세로 길이 단위), 손목→중지 뿌리 길이.
+        잠깐(0.5초 이내) 놓친 손은 마지막 값, 그 밖엔 0."""
+        out = np.zeros(LOC_DIM, dtype=np.float32)
+        for i, v in enumerate((right, left)):
+            if v is not None and ok and v.landmarks:
+                a = float(v.aspect or 4.0 / 3.0)
+                w, m = v.landmarks[0], v.landmarks[9]
+                self._last_loc[i] = (ts, np.array([(w.x - 0.5) * a, w.y - 0.5,
+                                                   float(np.hypot((m.x - w.x) * a, m.y - w.y)), 1.0], np.float32))
+            last = self._last_loc[i]
+            if last is not None and ts - last[0] <= 0.5:
+                out[i * 4:(i + 1) * 4] = last[1]
+        return out
 
     def _extract_vision(
         self,

@@ -8,7 +8,7 @@ usage:
   python ml/tools/video_landmarks_server.py --videos D:/clips --out D:/clips_lm [--port 8765]
   → 브라우저에서 http://127.0.0.1:8765/tools/extract_video.html?list=default
 
---videos 아래의 *.mp4 / *.webm 를 (하위 폴더 포함) 모두 처리하고, 이미 결과가 있는 영상은 건너뛴다.
+--videos 아래의 *.mp4 / *.webm 와 프레임 폴더(*.jpg + fps.txt)를 (하위 폴더 포함) 모두 처리하고, 이미 결과가 있는 영상은 건너뛴다.
 결과: --out/<영상 상대경로>.json  ({fps, width, height, duration, frames:[{t, right, left}]})
 """
 from __future__ import annotations
@@ -52,6 +52,16 @@ def make_handler(videos: Path, out: Path):
                     if (out / (rel + ".json")).exists():
                         continue
                     items.append({"url": "/videos/" + urllib.parse.quote(rel), "out": rel})
+                # 프레임 폴더 (000000.jpg ... + fps.txt): 브라우저가 못 여는 영상은 프레임으로 풀어 넣는다
+                for fp in sorted(videos.rglob("fps.txt")):
+                    d = fp.parent
+                    rel = d.relative_to(videos).as_posix()
+                    if (out / (rel + ".json")).exists():
+                        continue
+                    jpgs = sorted(d.glob("*.jpg"))
+                    items.append({"frames": "/videos/" + urllib.parse.quote(rel) + "/", "n": len(jpgs),
+                                  "names": [j.name for j in jpgs], "fps": float(fp.read_text().strip()),
+                                  "out": rel})
                 return self._json(items)
             if p.startswith("/videos/"):
                 f = (videos / urllib.parse.unquote(p[len("/videos/"):])).resolve()

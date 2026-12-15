@@ -93,6 +93,7 @@ export class CameraCapture {
         confidence: results.multiHandedness?.[i]?.score ?? 0.9,
         handedness: label,
         fps: 30,
+        aspect: (this.#video.videoWidth || 640) / (this.#video.videoHeight || 480),
       };
       if (label === 'Right') right = data; else left = data;
     });

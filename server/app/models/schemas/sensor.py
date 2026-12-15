@@ -32,6 +32,8 @@ class VisionData(BaseModel):
     handedness: str = "Right"   # "Left" | "Right"
     # Frames-per-second the client is currently delivering
     fps: float = 30.0
+    # 영상 가로/세로 비 (화면 좌표 x 를 세로 기준 단위로 바꿀 때). 예전 클라이언트는 안 보내므로 640x480 기본
+    aspect: float = 4.0 / 3.0
 
     @field_validator("handedness")
     @classmethod
