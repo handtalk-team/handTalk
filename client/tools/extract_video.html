@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>handTalk — 영상에서 손 좌표 뽑기</title>
+<!--
+  앱(camera.js)과 똑같은 MediaPipe Hands(JS, vendor/mediapipe/hands)로 영상 파일의 손 좌표를 프레임마다 뽑는다.
+  학습 데이터(AI Hub 영상)와 시험 영상을 실제 서비스와 같은 손 추적기로 처리하려고 만든 도구.
+
+  사용: ml/tools/video_landmarks_server.py 로 client/ 를 띄운 뒤
+        http://127.0.0.1:8765/tools/extract_video.html?list=<서버의 영상 목록 이름>
+  결과는 서버로 POST 되어 영상마다 JSON 한 개로 저장된다 (frames[i] = {t, right, left}).
+  손 이름은 camera.js 와 같이 뒤집는다 (반전하지 않은 영상에서 MediaPipe 'Right' = 실제 왼손).
+-->
+<script src="../vendor/mediapipe/hands/hands.js"></script>
+<style>body{font-family:sans-serif;margin:12px} video{width:480px;background:#000} #log{white-space:pre;font-size:12px}</style>
+</head>
+<body>
+<video id="v" muted playsinline crossorigin="anonymous"></video>
+<div id="status">준비 중</div>
+<div id="log"></div>
+<script>
+const FPS = 30;   // 앱 카메라와 같은 30fps 로 다시 뽑는다
+const qs = new URLSearchParams(location.search);
+const video = document.getElementById('v');
+const statusEl = document.getElementById('status');
+const logEl = document.getElementById('log');
+const log = (s) => { logEl.textContent = (s + '\n' + logEl.textContent).slice(0, 4000); };
+
+let hands = null;
+let pending = null;
+
+function makeHands() {
+  const h = new Hands({ locateFile: (f) => `../vendor/mediapipe/hands/${f}` });
+  h.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.3, minTrackingConfidence: 0.3 });
+  h.onResults((r) => { const p = pending; pending = null; p?.(r); });
+  return h;
+}
+
+function pack(r) {
+  const out = { right: null, left: null };
+  (r.multiHandLandmarks || []).forEach((lms, i) => {
+    const mpLabel = r.multiHandedness?.[i]?.label ?? 'Left';
+    const label = mpLabel === 'Right' ? 'left' : 'right';
+    const w = r.multiHandWorldLandmarks?.[i] ?? lms;
+    const round = (p) => [+p.x.toFixed(5), +p.y.toFixed(5), +p.z.toFixed(5)];
+    const hand = { lm: lms.map(round), wlm: w.map(round), score: +(r.multiHandedness?.[i]?.score ?? 0).toFixed(3) };
+    if (!out[label] || hand.score > out[label].score) out[label] = hand;
+  });
+  return out;
+}
+
+function seek(t) {
+  return new Promise((res) => {
+    const done = () => { video.removeEventListener('seeked', done); res(); };
+    video.addEventListener('seeked', done);
+    video.currentTime = t;
+  });
+}
+
+async function process(url) {
+  video.src = url;
+  await new Promise((res, rej) => { video.onloadeddata = res; video.onerror = () => rej(new Error('영상을 열 수 없음')); });
+  const dur = video.duration;
+  const frames = [];
+  // 클립마다 추적 상태를 새로 (앞 영상의 손이 이어지지 않게)
+  hands?.close?.();
+  hands = makeHands();
+  await hands.initialize?.();
+  for (let i = 0; i / FPS < dur; i++) {
+    const t = i / FPS;
+    await seek(Math.min(t, dur - 1e-3));
+    const r = await new Promise((res) => { pending = res; hands.send({ image: video }); });
+    frames.push({ t: +t.toFixed(4), ...pack(r) });
+  }
+  return { fps: FPS, width: video.videoWidth, height: video.videoHeight, duration: dur, frames };
+}
+
+async function main() {
+  const name = qs.get('list') || 'default';
+  const items = await (await fetch(`/api/list/${encodeURIComponent(name)}`)).json();
+  statusEl.textContent = `${items.length}개 영상`;
+  let n = 0;
+  for (const it of items) {
+    n++;
+    try {
+      const t0 = performance.now();
+      const res = await process(it.url);
+      await fetch(`/api/save`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ out: it.out, data: res }) });
+      log(`${n}/${items.length} ${it.out} ${res.frames.length}f ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    } catch (e) {
+      log(`${n}/${items.length} 실패 ${it.url}: ${e}`);
+      await fetch(`/api/save`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ out: it.out, error: String(e) }) });
+    }
+    statusEl.textContent = `${n}/${items.length}`;
+  }
+  statusEl.textContent = `끝 (${n}개)`;
+  document.title = 'DONE';
+}
+main().catch((e) => { statusEl.textContent = '오류: ' + e; });
+</script>
+</body>
+</html>
