@@ -47,6 +47,9 @@ VISION_DIM = 126           # 양손: 63 × 2
 FLEX_DIM   = 5             # per hand
 FUSED_DIM  = VISION_DIM + FLEX_DIM * 2   # 136
 LOC_DIM    = 8                           # 손마다 화면 위치 x, y, 크기, 보임
+# AI Hub 수어자가 손을 내리고 쉴 때 화면 위치 (정면 영상 MediaPipe, 클립 첫 프레임 중앙값). 웹캠 밖으로 내린 손은 이 자리로 본다
+# (학습 데이터에는 쉬는 손도 늘 화면 안에 있어 '안 보임'이 없다 — 손 모양을 rest_pose 로 채우는 것과 같은 이유)
+REST_LOC = [np.array([-0.184, 0.350, 0.065, 1.0], np.float32), np.array([0.191, 0.343, 0.065, 1.0], np.float32)]
 
 # MediaPipe hand landmark finger chains (for flex synthesis)
 _FINGER_CHAINS = [
@@ -204,6 +207,7 @@ class SensorFusionModule:
         """손마다 [x, y, 크기, 보임]: 화면 좌표 손목 위치(가운데 0, 세로 길이 단위), 손목→중지 뿌리 길이.
         잠깐(0.5초 이내) 놓친 손은 마지막 값, 그 밖엔 0."""
         out = np.zeros(LOC_DIM, dtype=np.float32)
+        have = [False, False]
         for i, v in enumerate((right, left)):
             if v is not None and ok and v.landmarks:
                 a = float(v.aspect or 4.0 / 3.0)
@@ -213,6 +217,11 @@ class SensorFusionModule:
             last = self._last_loc[i]
             if last is not None and ts - last[0] <= 0.5:
                 out[i * 4:(i + 1) * 4] = last[1]
+                have[i] = True
+        if any(have):
+            for i in (0, 1):
+                if not have[i]:
+                    out[i * 4:(i + 1) * 4] = REST_LOC[i]
         return out
 
     def _extract_vision(

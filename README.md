@@ -36,6 +36,26 @@
 | 노트북 CPU 추론 시간 | 단어 5.08 ms · 문장 12.45 ms · 동작 생성 355 ms |
 | 자유 대화 응답 | 0.5초 안에 맞장구, 내용 답변 평균 3.9초 |
 
+### 카메라만으로, 등록 없이 (마감 전 개선)
+장갑 없이 웹캠만 쓰고 '내 손 등록'도 하지 않은 처음 보는 사람이 가장 약했습니다. 원인은 학습 좌표(AI Hub OpenPose 3D)와 웹캠 좌표(MediaPipe)의 차이였습니다.
+그래서 AI Hub **정면 영상을 앱과 똑같은 MediaPipe Hands 설정으로 다시 뽑아**(193단어 3,657클립, 상황 문장 217클립, 수어자 18명) 다음 두 가지를 더했습니다.
+
+- **카메라 단어 인식기** (`server/app/services/recognition/camera_words.py`, 학습 `ml/training/train_camera_words.py`): 손 모양에 *손이 화면 어디에 있는지*(손목 위치·손 크기)를 더하고, 웹캠에서 화면 밖으로 내린 손을 학습 데이터처럼 '쉬는 손'으로 채움. 단어 연습 판정에 사용
+- **상황 문장 예시 비교** (`server/app/services/recognition/sentence_match.py`): 문장 인식기가 목표 순서를 못 읽으면, 같은 구간을 이 상황 문장들의 여러 수어자 예시와 비교해 판정 (닮지 않은 동작은 거리 한도로 거름)
+
+측정 (실제 서버 코드에 좌표를 그대로 흘려 넣음, `ml/tools/eval_camera_words.py`, `ml/tools/eval_camera_sentences.py`):
+
+| 항목 | 기존 | 개선 |
+|---|---|---|
+| 수업 단어 판정, 처음 보는 수어자 (수어자 3분할 교차검증, 4개 덱 445클립) | 51.5% | **89.4%** |
+| ├ 기본 표현 / 병원 / 일상 / 감정 | 52.8 / 39.9 / 88.9 / 50.0% | 95.1 / 79.8 / 96.3 / 96.7% |
+| 다른 단어를 했는데 통과되는 비율 | 4.8% | **1.9%** |
+| 상황 문장 판정, 처음 보는 수어자 (지하철·분실물·택시 10문장 217클립) | 49.3% | **93.1%** |
+| 엉뚱한 동작(단어 클립 300개)이 목표 문장으로 통과 | - | 7.3% |
+| 시연 영상 속 실제 웹캠 단어 5개 (참고, 표본 작음) | 1/5 | 3/5 |
+
+한계: AI Hub 수어자 18명은 모두 스튜디오 정면 촬영이라, 조명·각도가 다른 실제 웹캠에서는 위 숫자보다 낮게 나올 수 있습니다(시연 영상 5개 중 3개). 문장 예시 비교는 **정해진 상황 문장 안에서 고르는 판정**이고, 자유 대화의 열린 문장 인식은 기존 모델 그대로입니다.
+
 ---
 
 ## 2. 시스템 구조
@@ -155,7 +175,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 이 공개 저장소에는 **코드만** 있습니다. 아래 파일은 AI Hub 데이터로 학습했거나 메타휴먼에서 나온 것이라 라이선스상 공개하지 않습니다.
 
-- `server/ml/models/` — 단어 인식(`sign_recognizer.onnx`, `labels.txt`), 문장 인식(`sentence_recognizer.onnx`, `glosses.json`), 수어 동작 생성(`sign_motion/`), 손 모양(`handshapes.json`, `handshape_lexicon.npz`), 쉬는 손 자세(`rest_pose.json`), 문장 예시(`ksl_sentences.json`)
+- `server/ml/models/` — 단어 인식(`sign_recognizer.onnx`, `labels.txt`), 카메라 단어 인식(`camera_words.onnx`, `camera_words.json`), 상황 문장 예시(`sentence_templates.npz`), 문장 인식(`sentence_recognizer.onnx`, `glosses.json`), 수어 동작 생성(`sign_motion/`), 손 모양(`handshapes.json`, `handshape_lexicon.npz`), 쉬는 손 자세(`rest_pose.json`), 문장 예시(`ksl_sentences.json`)
 - `client/assets/avatar/` — 웹 메타휴먼(GLB), 기준 포즈, 몸 충돌 높이맵(`body_grid.json`), `client/assets/lexicon.json`
 - `client/vendor/` — 공개 라이브러리 (`python client/tools/fetch_vendor.py` 로 받을 수 있음)
 

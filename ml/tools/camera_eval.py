@@ -104,7 +104,8 @@ def run_word_engine(frames: List[dict], t0: float = 1000.0) -> List[dict]:
         res = loop.run_until_complete(eng.process_frame(sf))
         if res is not None and not res.is_partial:
             outs.append({"t": fr["t"], "window": eng._last_window, "probs": getattr(eng, "last_probs", None),
-                         "label": res.text, "cands": res.candidates})
+                         "label": res.text, "cands": res.candidates,
+                         "cam_window": eng._last_cam_window, "cam_ts": eng._last_cam_ts})
     loop.close()
     return outs
 

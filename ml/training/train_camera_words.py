@@ -158,13 +158,49 @@ def augment(w: np.ndarray) -> np.ndarray:
     return w
 
 
+_REST = None
+
+
+def _rest():
+    """서버 fusion 과 같은 쉬는 손: 모양(rest_pose.json) + 화면 자리(REST_LOC)"""
+    global _REST
+    if _REST is None:
+        # server/app/services/sync/fusion.py REST_LOC 와 같은 값 (학습 환경에는 서버 패키지가 없어서 복사)
+        REST_LOC = [np.array([-0.184, 0.350, 0.065, 1.0], np.float32), np.array([0.191, 0.343, 0.065, 1.0], np.float32)]
+        d = json.load(open(os.path.join(HERE, "..", "..", "server", "ml", "models", "rest_pose.json"), encoding="utf-8"))
+        _REST = ([np.asarray(d["right"], np.float32), np.asarray(d["left"], np.float32)],
+                 [np.asarray(d["flex_right"], np.float32), np.asarray(d["flex_left"], np.float32)], REST_LOC)
+    return _REST
+
+
+def out_of_frame(w: np.ndarray) -> np.ndarray:
+    """웹캠에서는 쉬는 손·내린 손이 화면 밖으로 나간다 (AI Hub 는 늘 화면 안). 서버가 그 손을 채우는 방식 그대로 흉내"""
+    hands, flex, loc = _rest()
+    T = len(w)
+    w = w.copy()
+    if random.random() < 0.5:                       # 한 손이 내내 또는 앞/뒤 일부 화면 밖
+        h = 1 if random.random() < 0.7 else 0
+        if random.random() < 0.5:
+            sl = slice(0, T)
+        else:
+            k = random.randint(5, T // 2)
+            sl = slice(0, k) if random.random() < 0.5 else slice(T - k, T)
+        w[sl, h * 63:(h + 1) * 63] = hands[h]
+        w[sl, 126 + h * 5:126 + (h + 1) * 5] = flex[h]
+        w[sl, 136 + h * 4:136 + (h + 1) * 4] = loc[h]
+    if random.random() < 0.3:                       # 끝에서 두 손 다 내림 → 0
+        k = random.randint(3, T // 3)
+        w[T - k:] = 0
+    return w
+
+
 def sample_window(x, m, train: bool):
     s = motion_start(x)
     if train:
         s = int(np.clip(s + np.random.randint(-8, 10), 0, max(0, len(x) - 10)))
     w = window_at(x, s)
     if train:
-        w = augment(w)
+        w = augment(out_of_frame(w))
     return add_velocity(w)
 
 
@@ -181,8 +217,8 @@ def cmd_train(a):
     print(f"words {len(words)}  train {len(tr)}  test {len(te)}  test_signers {sorted(test_s)}", flush=True)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     # 정규화 통계 (학습 세트)
-    allf = np.concatenate([add_velocity(window_at(X[i], motion_start(X[i]))) for i in tr])
-    mu, sd = allf.mean(0), allf.std(0) + 1e-3
+    allf = np.concatenate([sample_window(X[i], meta[i], True) for i in tr])
+    mu, sd = allf.mean(0), np.maximum(allf.std(0), 0.05)   # 거의 안 변하는 값이 웹캠에서 튀지 않게
     model = make_model(len(words)).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.05)
     steps = a.epochs * max(1, len(tr) // a.bs)
@@ -221,7 +257,8 @@ def cmd_train(a):
 
     os.makedirs(a.out, exist_ok=True)
     torch.save(model.state_dict(), os.path.join(a.out, "model.pt"))
-    json.dump({"words": words, "mu": mu.tolist(), "sd": sd.tolist(), "win": WIN, "feat": FEAT},
+    json.dump({"words": words, "mu": mu.tolist(), "sd": sd.tolist(), "win": WIN, "feat": FEAT,
+               "test_signers": sorted(test_s), "deck_margin": a.deck_margin},
               open(os.path.join(a.out, "camera_words.json"), "w", encoding="utf-8"), ensure_ascii=False)
     if te:
         P = evaluate(te)
@@ -242,7 +279,7 @@ def main():
     t = sub.add_parser("train"); t.add_argument("--data", required=True); t.add_argument("--out", required=True)
     t.add_argument("--test_signers", default="REAL17,REAL18"); t.add_argument("--epochs", type=int, default=60)
     t.add_argument("--bs", type=int, default=64); t.add_argument("--lr", type=float, default=1e-3)
-    t.add_argument("--export", action="store_true")
+    t.add_argument("--export", action="store_true"); t.add_argument("--deck_margin", type=float, default=1.0)
     a = ap.parse_args()
     {"build": cmd_build, "train": cmd_train}[a.cmd](a)
 

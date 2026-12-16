@@ -61,6 +61,7 @@ from app.services.recognition.sentence import SentenceRecognizer
 from app.services.recognition.nms import LABELS as NMS_LABELS, NmsTracker
 from app.services.recognition.personal import PersonalRecognizer
 from app.services.recognition.camera_words import CameraWordRecognizer
+from app.services.recognition.sentence_match import SentenceMatcher, segment_active
 from app.services.recognition.glove import (
     AutoGloveHub,
     AutoGloveSensor,
@@ -73,6 +74,7 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 _personal = PersonalRecognizer()   # 사용자가 녹화한 단어로 만든 맞춤 인식기
 _camwords = CameraWordRecognizer()  # 웹캠과 같은 MediaPipe 좌표로 학습한 단어 인식기 (등록 없이)
+_sentmatch = SentenceMatcher()      # 상황 문장: 여러 수어자 예시 동작과 비교
 
 LATENCY_WARN_MS = 400   # warn if a single frame takes > 400 ms end-to-end
 
@@ -307,13 +309,16 @@ class SessionHandler:
             ff = getattr(self._engine, "last_fused", None)
             if ff is not None:
                 gloss = self._sentence.push(ff.fused_features, bool(np.abs(ff.vision_features).sum() > 0),
-                                            timestamp=ff.timestamp, allowed=self._tutor.allowed_glosses())
+                                            timestamp=ff.timestamp, allowed=self._tutor.allowed_glosses(),
+                                            loc=ff.loc_features)
                 if gloss and self._mode == "free_talk" and (
                         self._sentence.last_confidence < settings.FREE_TALK_SENTENCE_MIN_CONF
                         or not self._tutor.listening()):
                     logger.info("free_talk: '%s' 무시 (확신 %.2f, 듣는 중=%s)", " ".join(gloss),
                                 self._sentence.last_confidence, self._tutor.listening())
                     gloss = None
+                if gloss and self._mode == "sentence" and getattr(self._tutor, "cur_turn", None):
+                    gloss = self._sentence_by_example(gloss)
                 if gloss:
                     nms = self._nms.summarize()
                     text = " ".join(gloss) + (f" · {NMS_LABELS[nms]}" if nms else "")
@@ -462,6 +467,21 @@ class SessionHandler:
                     await db.commit()
         except Exception as e:
             logger.warning("DB session close failed: %s", e)
+
+    def _sentence_by_example(self, gloss: list) -> list:
+        """상황 문장: 문장 인식기(CTC)가 목표 순서를 못 읽었으면, 같은 구간을 이 상황 문장들의 여러 수어자 예시와 비교한다.
+        지금 문장의 예시가 가장 가깝고 충분히 닮았으면(거리 한도) 맞힌 것으로 본다 (sentence_match.py)."""
+        tgt = self._tutor.cur_turn["gloss"]
+        n = len(tgt)
+        if any(gloss[i:i + n] == tgt for i in range(len(gloss) - n + 1)):
+            return gloss
+        cands = [" ".join(t["gloss"]) for t in self._tutor.sc["turns"]]
+        if not _sentmatch.covers(cands):
+            return gloss
+        seg = segment_active(self._sentence.last_segment) if self._sentence.last_segment is not None else None
+        ok, why = _sentmatch.accepts(seg, " ".join(tgt), cands)
+        logger.info("sentence example match '%s': %s", " ".join(tgt), why)
+        return list(tgt) if ok else gloss
 
     def _target_accept(self, exp: str, result) -> tuple:
         """

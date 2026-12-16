@@ -57,6 +57,8 @@ class SentenceRecognizer:
         return self.session is not None
 
     def reset(self) -> None:
+        self.locs: List[np.ndarray] = []
+        self.last_segment: Optional[np.ndarray] = None
         self.frames: List[np.ndarray] = []
         self.times: List[float] = []
         self.active = False
@@ -64,7 +66,7 @@ class SentenceRecognizer:
         self.prev: Optional[np.ndarray] = None
 
     def push(self, features: np.ndarray, hands_visible: bool, timestamp: Optional[float] = None,
-             allowed: Optional[set] = None) -> Optional[List[str]]:
+             allowed: Optional[set] = None, loc: Optional[np.ndarray] = None) -> Optional[List[str]]:
         """프레임 하나(136 피처). 문장이 끝났다고 보이면 인식한 글로스 목록을 돌려준다."""
         if not self.available:
             return None
@@ -79,16 +81,20 @@ class SentenceRecognizer:
                 self.active = True
                 self.frames = []
                 self.times = []
+                self.locs = []
         if not self.active:
             return None
         self.frames.append(f)
         self.times.append(ts)
+        self.locs.append(np.zeros(8, np.float32) if loc is None else np.asarray(loc, np.float32))
         ended = now - self.last_motion > self.END_STILL_S or len(self.frames) >= self.MAX_FRAMES
         if not ended:
             return None
         frames, times, self.frames, self.active = self.frames, self.times, [], False
         if len(frames) < self.MIN_FRAMES:
             return None
+        # 상황 문장 예시 비교(sentence_match.py)용: 같은 구간의 손 모양 + 손 위치 (T, 144)
+        self.last_segment = np.concatenate([np.stack(frames), np.stack(self.locs[:len(frames)])], 1)
         return self.decode(np.stack(frames), np.asarray(times, dtype=np.float64), allowed)
 
     def decode(self, frames: np.ndarray, times: Optional[np.ndarray] = None, allowed: Optional[set] = None) -> List[str]:
